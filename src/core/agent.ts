@@ -197,7 +197,7 @@ const CARD_FINISH_TOKENS = 384
 
 export async function decideStep(input: StepInput): Promise<StepResult> {
   const { config, tools, hooks } = input
-  const reminder = config.thinking === 'full' ? POST_TOOL_REMINDER_THINK : POST_TOOL_REMINDER
+  const reminder = config.thinking === 'off' ? POST_TOOL_REMINDER : POST_TOOL_REMINDER_THINK
   const worklistGuidance = config.worklist?.passive === true ? false : config.worklist?.systemGuidance
   const system = systemPrompt(
     tools,
@@ -254,11 +254,12 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       })
     }
     const hasOpenThink = config.thinking === 'full' && prefill === undefined && rawPrefix === undefined
+    const hasClosedWithheldThink = config.thinking === 'empty' && prefill === undefined && rawPrefix === undefined
     const streamText = stage !== 'card' && prefill === undefined ? hooks?.text : undefined
     const splitter = hasOpenThink && (hooks?.reasoning || streamText)
       ? new ThinkSplitter(hooks?.reasoning, streamText, false)
       : !hasOpenThink && streamText
-        ? new ThinkSplitter(undefined, streamText, true)
+        ? new ThinkSplitter(undefined, streamText, true, hasClosedWithheldThink)
         : undefined
     const stops = options?.extraStops ? [...DECISION_STOPS, ...options.extraStops] : [...DECISION_STOPS]
     const request: GenerateRequest = {
@@ -322,7 +323,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     hooks?.wireEnd?.({ output: text, outputTokens: spent })
     const output = rawPrefix !== undefined
       ? `${rawPrefix.trimStart()}${text}`
-      : hasOpenThink ? reconstructOutput(text, config.thinking) : text
+      : (hasOpenThink || hasClosedWithheldThink) ? reconstructOutput(text, config.thinking) : text
     return { output, result: { ...result, text }, prompt, promptTokens: stepPromptTokens }
   }
 
@@ -453,7 +454,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
           opener = '根据上面的工具结果，'
         } else if (openerMode !== 'zh-only' || !isChinese(state.task)) {
           extraStops = ['<tool_call>', '<tool_call']
-          rawAssistantPrefix = config.thinking === 'full' ? ` <think>${priorThink}</think>\n` : undefined
+          rawAssistantPrefix = config.thinking === 'off' ? undefined : ` <think>${priorThink}</think>\n`
         }
       }
       const genOpts = rawAssistantPrefix !== undefined || extraStops !== undefined
@@ -476,7 +477,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         && ((action.type === 'error' && action.kind === 'empty') || truncatedPlanningAtToolStop)
         && (result.stop === '<tool_call>' || result.stop === '<tool_call')
       ) {
-        const retryPrefix = config.thinking === 'full' ? ` <think>${priorThink}</think>Summary:\n` : 'Summary:\n'
+        const retryPrefix = config.thinking === 'off' ? 'Summary:\n' : ` <think>${priorThink}</think>Summary:\n`
         const retry = await generate(staged, 'answer', 'answer re-ask', undefined, {
           rawAssistantPrefix: retryPrefix,
           extraStops: ['<tool_call>', '<tool_call'],

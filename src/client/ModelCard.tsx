@@ -20,7 +20,7 @@ export interface ModelDraft {
   adapterId?: string
   /** Legacy form of adapterId, rewritten on save. */
   adapter?: { id?: string }
-  thinking?: 'off' | 'full'
+  thinking?: 'off' | 'empty' | 'full'
   historyEmptyThink?: boolean
 }
 
@@ -153,7 +153,7 @@ export function ModelEditor(props: {
             <Field label="思考">
               <SelectInput
                 value={draft.thinking ?? ''} disabled={disabled}
-                options={[['', '跟随运行参数'], ['full', '开启'], ['off', '关闭']] as const}
+                options={[['', '跟随运行参数'], ['full', '开启'], ['empty', '假思考（0 思考）'], ['off', '关闭']] as const}
                 onChange={value => set('thinking', value || undefined)}
               />
             </Field>
@@ -208,7 +208,7 @@ export function ModelCard(props: {
           {model.model}
           {stateId ? ` · state ${stateId}` : ''}
           {adapterId ? ` · adapter ${adapterId}` : ''}
-          {model.thinking === 'off' ? ' · 思考关' : model.historyEmptyThink === true ? ' · 历史空思考' : model.historyEmptyThink === false ? ' · 完整思考' : ''}
+          {model.thinking === 'off' ? ' · 思考关' : model.thinking === 'empty' ? ' · 假思考（0 思考）' : model.historyEmptyThink === true ? ' · 历史空思考' : model.historyEmptyThink === false ? ' · 完整思考' : ''}
         </span>
         <span className="rwkv-actions">
           {props.editing ? null : confirming ? (

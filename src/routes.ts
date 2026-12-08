@@ -176,9 +176,11 @@ function fallbackLiveSnapshot(location: TraceLocation, session: string): LiveWir
     if (rec.stage !== 'decision' && rec.stage !== 'answer' && rec.stage !== 'card') continue
     if (typeof rec.prompt !== 'string') continue
     const rawOutput = rec.output ?? ''
-    const strippedOutput = rec.prompt.endsWith('<think') && rawOutput.startsWith('<think')
-      ? rawOutput.slice('<think'.length)
-      : rawOutput
+    const strippedOutput = rec.prompt.endsWith('<think></think') && rawOutput.startsWith('<think></think')
+      ? rawOutput.slice('<think></think'.length)
+      : rec.prompt.endsWith('<think') && rawOutput.startsWith('<think')
+        ? rawOutput.slice('<think'.length)
+        : rawOutput
     const pastThinks: string[] = []
     for (let j = 0; j < i; j++) {
       const prev = records[j]!

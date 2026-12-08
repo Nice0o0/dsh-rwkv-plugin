@@ -128,10 +128,14 @@ export function summarizeSession(
 }
 
 const WITHHELD_THINK = '<think'
+const WITHHELD_CLOSED_THINK = '<think></think'
 const EMPTY_THINK = 'Assistant: <think></think>'
 
-/** prompt + output as one text: the withheld "<think" generation point is not doubled. */
+/** prompt + output as one text: the withheld "<think" or "<think></think" generation point is not doubled. */
 export function joinGeneration(prompt: string, output: string): string {
+  if (prompt.endsWith(WITHHELD_CLOSED_THINK) && output.startsWith(WITHHELD_CLOSED_THINK)) {
+    return prompt.slice(0, -WITHHELD_CLOSED_THINK.length) + output
+  }
   return prompt.endsWith(WITHHELD_THINK) && output.startsWith(WITHHELD_THINK)
     ? prompt.slice(0, -WITHHELD_THINK.length) + output
     : prompt + output

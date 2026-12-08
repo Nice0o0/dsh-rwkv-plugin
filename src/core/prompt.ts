@@ -5,7 +5,7 @@
 
 import { EXIT_TOOL_ENTRY, TODO_PLAN_TOOL, toolAccessDescription, type WireTool } from './tools.ts'
 
-export type ThinkingMode = 'off' | 'full'
+export type ThinkingMode = 'off' | 'empty' | 'full'
 
 export interface Entry {
   readonly role: 'system' | 'user' | 'assistant'
@@ -61,9 +61,9 @@ function toolChoiceGuidance(tools: readonly WireTool[]): string {
 }
 
 function thinkingControl(mode: ThinkingMode): string {
-  return mode === 'full'
-    ? 'Never mix commentary with a tool call. Close your thinking with </think>, then output exactly one action. Do not use Markdown fences around tool JSON or emit role labels.'
-    : 'Never mix commentary with a tool call. Do not emit <think>, Markdown fences around tool JSON, or role labels.'
+  return mode === 'off'
+    ? 'Never mix commentary with a tool call. Do not emit <think>, Markdown fences around tool JSON, or role labels.'
+    : 'Never mix commentary with a tool call. Close your thinking with </think>, then output exactly one action. Do not use Markdown fences around tool JSON or emit role labels.'
 }
 
 /**
@@ -144,6 +144,7 @@ export function collapseBlock(text: string): string {
 
 export const THINK_OPENING_FULL = '<think'
 export const THINK_CLOSED = '<think></think>'
+export const THINK_CLOSED_WITHHELD = '<think></think'
 
 export interface RenderOptions {
   readonly thinking: ThinkingMode
@@ -184,17 +185,25 @@ export function renderPrompt(entries: readonly Entry[], options: RenderOptions):
   if (options.rawAssistantPrefix !== undefined) {
     prompt += options.rawAssistantPrefix
   } else if (options.prefill) {
-    prompt += options.thinking === 'full' ? ` ${THINK_CLOSED}${options.prefill}` : ` ${options.prefill}`
+    prompt += options.thinking === 'off' ? ` ${options.prefill}` : ` ${THINK_CLOSED}${options.prefill}`
   } else if (options.thinking === 'full') {
     prompt += ` ${THINK_OPENING_FULL}`
+  } else if (options.thinking === 'empty') {
+    prompt += ` ${THINK_CLOSED_WITHHELD}`
   }
   return prompt
 }
 
 /** Puts back the think prefix the prompt withheld so the parser sees a whole block. */
 export function reconstructOutput(output: string, mode: ThinkingMode): string {
-  if (mode !== 'full' || output.trim().startsWith('<think>')) return output
-  return THINK_OPENING_FULL + output
+  if (mode === 'full') {
+    return output.trim().startsWith('<think>') ? output : THINK_OPENING_FULL + output
+  }
+  if (mode === 'empty') {
+    if (output.trim().startsWith('<think>')) return output
+    return output.startsWith('>') ? THINK_CLOSED_WITHHELD + output : THINK_CLOSED + output
+  }
+  return output
 }
 
 /** A tool output that is itself a JSON object or array is embedded as JSON, the shape the corpora carry. */

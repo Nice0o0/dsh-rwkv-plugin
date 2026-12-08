@@ -36,7 +36,7 @@ export const inject = ['llm']
 /** Plain field values; the plugin receives each one as a live reference. */
 export interface Settings {
   models: ModelConfig[]
-  thinking: 'off' | 'full'
+  thinking: 'off' | 'empty' | 'full'
   historyEmptyThink: boolean
   maxSteps: number
   maxConsecutiveFailures: number
@@ -105,15 +105,15 @@ const Model = z.object({
   // Configs saved before 94b3734 carry `adapter: { id, file, serverPath }`;
   // schemastery passes unknown keys through, the adapter still reads
   // adapter.id, and the settings page rewrites it as adapterId on save.
-  thinking: z.union(['off', 'full']).description('Overrides the global wire for this model.'),
+  thinking: z.union(['off', 'empty', 'full']).description('Overrides the global wire for this model.'),
   historyEmptyThink: z.boolean().description('Overrides historyEmptyThink for this model.'),
 })
 
 export const Config = z.object({
   providers: z.array(z.string()).default(['rwkv']).description('Provider routes this adapter serves.'),
   models: z.array(Model).default([]).volatile(),
-  thinking: z.union(['off', 'full']).default(DEFAULT_HARNESS.thinking)
-    .description('full = agent-wire-think-v1.0 (prompt ends with "Assistant: <think"); off = agent-wire-v1.0.').volatile(),
+  thinking: z.union(['off', 'empty', 'full']).default(DEFAULT_HARNESS.thinking)
+    .description('full = agent-wire-think-v1.0 (prompt ends with "Assistant: <think"); empty = closed empty-think prefill ("Assistant: <think></think", 0-token thinking); off = agent-wire-v1.0 (bare "Assistant:").').volatile(),
   historyEmptyThink: z.boolean().default(DEFAULT_HARNESS.historyEmptyThink)
     .description('true (default): empty <think></think> before past assistant steps; false: keep full past-step thinking in history.').volatile(),
   maxSteps: z.natural().default(DEFAULT_HARNESS.maxSteps).description('Tool calls per user turn before the forced closeout.').volatile(),

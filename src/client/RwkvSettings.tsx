@@ -34,7 +34,7 @@ export interface ConfigFormLike {
 }
 
 interface RunSettings {
-  thinking: 'off' | 'full'
+  thinking: 'off' | 'empty' | 'full'
   historyEmptyThink: boolean
   maxSteps: number
   maxConsecutiveFailures: number
@@ -72,11 +72,11 @@ function normalize(value: unknown): RwkvConfig {
 
 function runSummary(run: RunSettings): string {
   const sampling = same(run.sampling, AGENT_FAST_SAMPLING) ? '推荐采样' : `T ${run.sampling.temperature} · top_p ${run.sampling.topP}`
-  const think = run.thinking === 'off' ? '思考关' : run.historyEmptyThink ? '思考开（历史空思考）' : '思考开（完整思考）'
+  const think = run.thinking === 'off' ? '思考关' : run.thinking === 'empty' ? '假思考（0 思考）' : run.historyEmptyThink ? '思考开（历史空思考）' : '思考开（完整思考）'
   return `${think} · 每轮 ${run.maxSteps} 步 · ${sampling}`
 }
 
-type ThinkChoice = 'empty' | 'full' | 'off'
+type ThinkChoice = 'empty' | 'full' | 'none' | 'off'
 type NumericRunField = 'maxSteps' | 'maxConsecutiveFailures' | 'protocolRetries' | 'decisionMaxTokens' | 'answerMaxTokens'
 
 const isRunDefault = (run: RunSettings) => RUN_FIELDS.every(field => same(run[field], RUN_DEFAULTS[field]))
@@ -102,7 +102,7 @@ function RunEditor(props: { initial: RunSettings; disabled: boolean; onCancel: (
     setBusy(false)
     if (!ok) setFailure('Host 没有接受这份配置，草稿已保留')
   }
-  const thinkChoice: ThinkChoice = draft.thinking === 'off' ? 'off' : draft.historyEmptyThink ? 'empty' : 'full'
+  const thinkChoice: ThinkChoice = draft.thinking === 'off' ? 'off' : draft.thinking === 'empty' ? 'none' : draft.historyEmptyThink ? 'empty' : 'full'
   return (
     <div className="rwkv-editor">
       <div className="rwkv-field">
@@ -115,8 +115,8 @@ function RunEditor(props: { initial: RunSettings; disabled: boolean; onCancel: (
         </div>
         <Segment
           value={thinkChoice} disabled={disabled}
-          options={[['empty', '开 · 历史空思考'], ['full', '开 · 完整思考'], ['off', '关闭']] as const}
-          onChange={value => update(value === 'off' ? { thinking: 'off' } : { thinking: 'full', historyEmptyThink: value === 'empty' })}
+          options={[['empty', '开 · 历史空思考'], ['full', '开 · 完整思考'], ['none', '假思考（0 思考）'], ['off', '关闭']] as const}
+          onChange={value => update(value === 'off' ? { thinking: 'off' } : value === 'none' ? { thinking: 'empty', historyEmptyThink: true } : { thinking: 'full', historyEmptyThink: value === 'empty' })}
         />
         <p className="rwkv-hint">推荐「开 · 历史空思考」：只保留当前步思考，避免长上下文复读。</p>
       </div>

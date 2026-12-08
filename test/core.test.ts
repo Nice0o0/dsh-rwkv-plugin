@@ -842,4 +842,57 @@ test('ThinkSplitter streams prose after </think> and stops before <tool_call> or
   const s3 = new ThinkSplitter(undefined, d => t3.push(d), true)
   for (const ch of ['先看下配置，', '马上修。\n', '<tool', '_call>{"name":"read"}</tool_call>']) s3.feed(ch)
   assert.equal(t3.join('').trimEnd(), '先看下配置，马上修。')
+
+  // 4) Withheld closed empty-think mode drops the single leading ">" before streaming text.
+  const t4: string[] = []
+  const s4 = new ThinkSplitter(undefined, d => t4.push(d), true, true)
+  for (const ch of ['>', 'Fixed the ', 'bug cleanly.']) s4.feed(ch)
+  assert.equal(t4.join(''), 'Fixed the bug cleanly.')
+})
+
+test('thinking=empty prefills withheld closed empty think, keeps trained prompt, and avoids leading ">" leakage', async () => {
+  const { joinGeneration } = await import('../src/trace-stats.ts')
+  const emptyCfg: HarnessConfig = { ...harness, thinking: 'empty', historyEmptyThink: true }
+  const streamedText: string[] = []
+  const streamedReasoning: string[] = []
+
+  // 1) Tool call response with leading ">"
+  const genTool = new ScriptedGenerator(['><tool_call>{"name":"read_file","arguments":{"path":"b.txt"}}'])
+  const toolStep = await decideStep({
+    history: afterRead,
+    tools,
+    config: emptyCfg,
+    generator: genTool,
+    hooks: { reasoning: d => streamedReasoning.push(d), text: d => streamedText.push(d) },
+  })
+  assert.equal(toolStep.decision.type, 'tool')
+  assert.ok(genTool.prompts[0]!.endsWith('Assistant: <think></think'))
+  assert.match(genTool.prompts[0]!, /Close your thinking with <\/think>/)
+  assert.equal(streamedReasoning.join(''), '')
+  assert.equal(streamedText.join(''), '')
+
+  // 2) Final answer response with leading ">" — must not leak ">" into final text or stream
+  const genFinal: Generator = {
+    generate(request: GenerateRequest, onDelta?: (delta: string) => void): Promise<GenerateResult> {
+      const chunks = ['>', 'The file contains ', 'BUDGET-READY.']
+      for (const ch of chunks) onDelta?.(ch)
+      return Promise.resolve({ text: chunks.join(''), finish: 'stop', completionTokens: 8 })
+    },
+  }
+  const finalStep = await decideStep({
+    history: afterRead,
+    tools,
+    config: emptyCfg,
+    generator: genFinal,
+    hooks: { reasoning: d => streamedReasoning.push(d), text: d => streamedText.push(d) },
+  })
+  assert.deepEqual(finalStep.decision, { type: 'final', text: 'The file contains BUDGET-READY.', via: 'model' })
+  assert.equal(streamedReasoning.join(''), '')
+  // ThinkSplitter holds up to MAX_TEXT_STOP_HOLD (13) chars while streaming; the emitted prefix must never start with ">".
+  assert.ok(streamedText.join('').length > 0)
+  assert.ok('The file contains BUDGET-READY.'.startsWith(streamedText.join('')))
+  assert.equal(
+    joinGeneration('User: hi\n\nAssistant: <think></think', '<think></think>The file contains BUDGET-READY.'),
+    'User: hi\n\nAssistant: <think></think>The file contains BUDGET-READY.',
+  )
 })

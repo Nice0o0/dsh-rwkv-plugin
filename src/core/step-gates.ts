@@ -85,16 +85,23 @@ export class ThinkSplitter {
   private buffer = ''
   private started = false
   private thinkDone = false
+  private pendingLeadingGt = false
   private textBuffer = ''
   private textStarted = false
   private textStopped = false
   private readonly emitReasoning: ((text: string) => void) | undefined
   private readonly emitText: ((text: string) => void) | undefined
 
-  constructor(emitReasoning?: (text: string) => void, emitText?: (text: string) => void, startInText = false) {
+  constructor(
+    emitReasoning?: (text: string) => void,
+    emitText?: (text: string) => void,
+    startInText = false,
+    dropLeadingGt = false,
+  ) {
     this.emitReasoning = emitReasoning
     this.emitText = emitText
     this.thinkDone = startInText
+    this.pendingLeadingGt = startInText && dropLeadingGt
   }
 
   feed(delta: string): void {
@@ -125,6 +132,14 @@ export class ThinkSplitter {
       if (ready !== '') this.emitReasoning?.(ready)
       this.buffer = this.buffer.slice(this.buffer.length - hold)
       return
+    }
+    if (this.pendingLeadingGt) {
+      if (delta === '') return
+      this.pendingLeadingGt = false
+      if (delta.startsWith('>')) {
+        delta = delta.slice(1)
+        if (delta === '') return
+      }
     }
     this.feedText(delta)
   }
