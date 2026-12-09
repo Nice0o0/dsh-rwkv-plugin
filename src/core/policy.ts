@@ -434,6 +434,10 @@ export function analyzeTurn(history: readonly HistoryItem[], options: TurnOption
 
 export const analyseHistory = analyzeTurn
 
+export type PostToolReminderMode = 'current_turn' | 'failure_only' | 'none'
+
+export const DEFAULT_POST_TOOL_REMINDER_MODE: PostToolReminderMode = 'current_turn'
+
 export interface TranscriptOptions {
   readonly tools: readonly WireTool[]
   readonly postToolReminder: string
@@ -443,6 +447,15 @@ export interface TranscriptOptions {
    * see the same bytes the teacher and the export rebuild.
    */
   readonly reminders?: boolean
+  /**
+   * Controls per-step post-tool reminders in the current user turn:
+   * - 'current_turn' (default): append `postToolReminder` after ok results and
+   *   `toolFailureReminder` after failed results (never in completed prior turns).
+   * - 'failure_only': omit `postToolReminder` after ok results; keep
+   *   `toolFailureReminder` after failed results in the current turn.
+   * - 'none': omit both ok and failed per-step reminders in `transcriptEntries()`.
+   */
+  readonly postToolReminderMode?: PostToolReminderMode
   /**
    * Legacy: cut results longer than this when rendering. Live sessions are cut
    * once, when the tool runs (src/result-budget.ts), so the plugin leaves this
@@ -486,9 +499,12 @@ export function transcriptEntries(history: readonly HistoryItem[], options: Tran
       case 'result': {
         const body = truncateResult(item.text, options.maxResultChars)
         entries.push({ role: 'user', text: toolResponse(item.name, item.ok, body) })
-        if (!current || options.reminders === false) break
+        const reminderMode: PostToolReminderMode = options.postToolReminderMode ?? DEFAULT_POST_TOOL_REMINDER_MODE
+        if (!current || options.reminders === false || reminderMode === 'none') break
         if (item.ok) {
-          if (options.postToolReminder) entries.push({ role: 'user', text: options.postToolReminder })
+          if (reminderMode === 'current_turn' && options.postToolReminder) {
+            entries.push({ role: 'user', text: options.postToolReminder })
+          }
         } else {
           entries.push({ role: 'user', text: toolFailureReminder(item.name, item.text, false, options.tools) })
         }

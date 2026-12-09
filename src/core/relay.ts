@@ -14,7 +14,7 @@
 import { countTokens } from '../tokenizer.ts'
 import type { Entry } from './prompt.ts'
 import { recordToolCall, toolResponse } from './prompt.ts'
-import { transcriptEntries, isMutatingCall, type HistoryItem } from './policy.ts'
+import { transcriptEntries, isMutatingCall, type HistoryItem, type PostToolReminderMode } from './policy.ts'
 import type { WireTool } from './tools.ts'
 
 /** One model-written handoff card covering the history items [previous.at, at). */
@@ -264,6 +264,8 @@ export interface RelayEntryOptions {
   readonly maxResultChars?: number
   /** Add the per-step reminders; off for the recap request, which is not a step. */
   readonly reminders?: boolean
+  /** Per-step post-tool reminder mode for the active leg. */
+  readonly postToolReminderMode?: PostToolReminderMode
 }
 
 /** Entries for an execution prompt: the cards, then the current leg verbatim. */
@@ -276,6 +278,7 @@ export function relayEntries(history: readonly HistoryItem[], cards: readonly Re
       postToolReminder: options.postToolReminder,
       ...options.maxResultChars === undefined ? {} : { maxResultChars: options.maxResultChars },
       ...options.reminders === undefined ? {} : { reminders: options.reminders },
+      ...options.postToolReminderMode === undefined ? {} : { postToolReminderMode: options.postToolReminderMode },
     }),
   ]
 }

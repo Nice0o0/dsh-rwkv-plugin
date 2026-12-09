@@ -28,6 +28,7 @@ import {
   answerFallbackSummary,
   answerOpener,
   correction,
+  DEFAULT_POST_TOOL_REMINDER_MODE,
   EMPTY_EXIT_REASK,
   extractThinkInner,
   hasPlanningMarker,
@@ -39,6 +40,7 @@ import {
   salvageLastResortAnswer,
   transcriptEntries,
   type HistoryItem,
+  type PostToolReminderMode,
 } from './policy.ts'
 import { reconstructOutput, renderPrompt, systemPrompt, type Entry, type ThinkingMode } from './prompt.ts'
 import {
@@ -64,7 +66,7 @@ import {
 import type { WireTool } from './tools.ts'
 import { worklistEntries, type ContextFoldEvent, type WorklistOptions } from './worklist.ts'
 
-export type { ContextFoldEvent, Decision, FinalVia }
+export type { ContextFoldEvent, Decision, FinalVia, PostToolReminderMode }
 
 export const DECISION_STOPS = ['</tool_call>', '\nUser:', '\nSystem:', '\nTool:'] as const
 
@@ -96,6 +98,8 @@ export interface HarnessConfig {
   readonly guards: boolean
   /** Duplicate gate mode when `guards` is true: 'epoch' (default), 'bounded', 'adjacent', or 'off'. */
   readonly duplicateGateMode?: DuplicateGateMode
+  /** Per-step post-tool reminder mode in the current turn: 'current_turn' (default), 'failure_only', or 'none'. */
+  readonly postToolReminderMode?: PostToolReminderMode
   /** Attempt-2 answer prefill mode: 'default', 'zh-only' (avoids English opener collision), or 'none'. */
   readonly answerOpenerMode?: 'default' | 'zh-only' | 'none'
   /** Whether answer-stage failure replaces empty outputs with "I looked up..." summary (default true). */
@@ -198,6 +202,7 @@ const CARD_FINISH_TOKENS = 384
 export async function decideStep(input: StepInput): Promise<StepResult> {
   const { config, tools, hooks } = input
   const reminder = config.thinking === 'off' ? POST_TOOL_REMINDER : POST_TOOL_REMINDER_THINK
+  const postToolReminderMode: PostToolReminderMode = config.postToolReminderMode ?? DEFAULT_POST_TOOL_REMINDER_MODE
   const worklistGuidance = config.worklist?.passive === true ? false : config.worklist?.systemGuidance
   const system = systemPrompt(
     tools,
@@ -236,7 +241,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         : undefined
       const fullEntries: Entry[] = [
         { role: 'system', text: system },
-        ...transcriptEntries(input.history, { tools, postToolReminder: reminder }),
+        ...transcriptEntries(input.history, { tools, postToolReminder: reminder, postToolReminderMode }),
       ]
       const fullPrompt = renderPrompt(fullEntries, {
         thinking: config.thinking,
@@ -391,6 +396,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     const { entries, fold } = worklistEntries(input.history, {
       tools,
       postToolReminder: reminder,
+      postToolReminderMode,
       systemTokens: countTokens(system),
       historyEmptyThink: config.historyEmptyThink,
       ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
@@ -413,7 +419,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   } else if (config.relay === undefined) {
     base = [
       { role: 'system', text: system },
-      ...transcriptEntries(input.history, { tools, postToolReminder: reminder }),
+      ...transcriptEntries(input.history, { tools, postToolReminder: reminder, postToolReminderMode }),
     ]
   } else {
     const plan = planRelay(input.history, input.relay?.cards ?? [], config.relay)
@@ -423,7 +429,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     state = analyzeTurn(input.history, { duplicateFrom: legStart })
     base = [
       { role: 'system', text: system },
-      ...relayEntries(input.history, cards, { tools, postToolReminder: reminder }),
+      ...relayEntries(input.history, cards, { tools, postToolReminder: reminder, postToolReminderMode }),
     ]
   }
 

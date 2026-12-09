@@ -728,3 +728,63 @@ test('auto-fold v2 P1 regressions: already-masked recent read does not trigger P
   assert.equal(byId2.get('r_root_a')?.startsWith(FOLDED_OUTPUT_MARKER), false, 'read("a.py") is NOT swept by write("tests/a.py")')
   assert.deepEqual(noCwdFold.foldedUnread, [], 'no false foldedUnread on a.py')
 })
+
+test('auto-fold v2 token accounting stays within 25 tokens across postToolReminderMode current_turn / failure_only / none', () => {
+  const tools = buildCatalog(offeredTools, { mode: 'mapped', names: 'dsh' })
+  const system = systemPrompt(tools, 'full', undefined, 'You are a coding agent powered by the rwkv model.')
+  const v2Cfg = resolveHistoryModeConfig({ historyMode: 'auto-fold' }).worklist!
+
+  const history: HistoryItem[] = [
+    { kind: 'user', text: 'Check 12 files and commands.' },
+    { kind: 'note', text: 'Current working directory: "/app".' },
+  ]
+  for (let i = 1; i <= 12; i++) {
+    history.push({ kind: 'call', id: `c${i}`, name: i % 4 === 0 ? 'bash' : 'read', args: i % 4 === 0 ? { command: `cmd_${i}` } : { file_path: `src/f${i}.ts` } })
+    history.push({
+      kind: 'result',
+      id: `c${i}`,
+      name: i % 4 === 0 ? 'bash' : 'read',
+      ok: i !== 5 && i !== 9,
+      text: i % 3 === 0 ? `short_output_${i}` : makeLines(`f${i}`, 40),
+    })
+  }
+
+  const measured: Record<string, { foldTok: number; trueTok: number; rendered: string }> = {}
+  for (const mode of ['current_turn', 'failure_only', 'none'] as const) {
+    const { entries, fold } = worklistEntries(history, {
+      tools,
+      postToolReminder: POST_TOOL_REMINDER_THINK,
+      postToolReminderMode: mode,
+      systemTokens: countTokens(system),
+      historyEmptyThink: true,
+      cwd: '/app',
+      ...v2Cfg,
+    })
+    const rendered = renderPrompt([{ role: 'system', text: system }, ...entries], {
+      thinking: 'full',
+      historyEmptyThink: true,
+    })
+    const trueTok = countTokens(rendered)
+    const diff = Math.abs(fold.promptTokens - trueTok)
+    assert.ok(diff <= 25, `mode=${mode}: expected fold.promptTokens (${fold.promptTokens}) within 25 of rendered (${trueTok}), diff=${diff}`)
+    measured[mode] = { foldTok: fold.promptTokens, trueTok, rendered }
+  }
+
+  // Default unset must match explicit current_turn byte-for-byte in auto-fold v2
+  const { entries: unsetEntries, fold: unsetFold } = worklistEntries(history, {
+    tools,
+    postToolReminder: POST_TOOL_REMINDER_THINK,
+    systemTokens: countTokens(system),
+    historyEmptyThink: true,
+    cwd: '/app',
+    ...v2Cfg,
+  })
+  const unsetRendered = renderPrompt([{ role: 'system', text: system }, ...unsetEntries], {
+    thinking: 'full',
+    historyEmptyThink: true,
+  })
+  assert.equal(unsetRendered, measured.current_turn!.rendered, 'auto-fold v2 unset postToolReminderMode must match current_turn byte-for-byte')
+  assert.equal(unsetFold.promptTokens, measured.current_turn!.foldTok)
+  assert.ok(measured.none!.trueTok < measured.failure_only!.trueTok, 'none removes failure reminders vs failure_only')
+  assert.ok(measured.failure_only!.trueTok < measured.current_turn!.trueTok, 'failure_only removes ok reminders vs current_turn')
+})

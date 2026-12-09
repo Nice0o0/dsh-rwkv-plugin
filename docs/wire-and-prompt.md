@@ -35,8 +35,11 @@ RWKV 看到的 `System:` 块由三部分组成（按 DSH Standard 快照以 `rwk
 ### `Assistant:` 无空格铁律与历史思考
 
 - **生成点绝不带尾随空格**：提示词末尾必须以 `Assistant: <思考开始`（或关闭思考时 `Assistant:` 无空格）收尾；带空格会破坏 RWKV 分词边界，导致总分大幅下跌与英文题误答成中文。
-- **历史思考（`historyEmptyThink`）**：默认保留历史步骤思考（与新权重对齐）；使用旧版空思考权重时，可在设置中勾选「历史步骤不带思考」，使历史 assistant 调用只保留空 `<思考开始><思考结束>`。
-- **调用后提醒**：每条工具结果后附一句提醒（证据够了就回答、别重复成功调用），仅出现在当前轮，历史轮次不保留。
+- **历史思考（`historyEmptyThink`）**：默认开启（`historyEmptyThink: true`，定义见 `src/core/agent.ts`），历史 assistant 调用仅保留空 `<思考开始><思考结束>` 以对齐训练格式并节省上下文；如需保留历史完整思考，可在设置中切换为「完整思考」（`historyEmptyThink: false`）；另有 `thinking: 'empty'`（假思考 / 物理 0 思考）模式可选。
+- **调用后提醒（`postToolReminderMode`）**：控制当前用户轮每条工具结果后的提醒注入，历史已完成轮次始终不保留；共三档取值：
+  - `'current_turn'`（默认）：与现行行为 100% 字节一致，当前轮成功结果追加 `POST_TOOL_OK` 提醒（证据够了就回答、别重复成功调用），失败结果追加 `toolFailureReminder` 报错纠偏；
+  - `'failure_only'`：当前轮成功工具结果不追加 `POST_TOOL_OK` 提醒，仅工具报错时保留 `toolFailureReminder`；
+  - `'none'`：`transcriptEntries()` 中成功与失败均不追加每步工具后提醒（不影响 `guards` 的格式重问与重复调用拦截，用于单变量消融）。
 
 ---
 
@@ -46,7 +49,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 DSH Standard 快照以 `rwk
 
 默认值定义于 [src/core/defaults.ts](../src/core/defaults.ts)：
 
-- **`agent-fast` 预设**：`temperature: 0.5`、`topK: 65536`、`topP: 0.7`、`presencePenalty: 0.5`、`frequencyPenalty: 0.2`、`penaltyDecay: 0.996`。DSH 界面只能覆盖温度，其余参数由插件控制。
+- **`agent-fast` 预设**：`temperature: 0.35`、`topK: 65536`、`topP: 0.85`、`presencePenalty: 0.5`、`frequencyPenalty: 0.2`、`penaltyDecay: 0.996`。DSH 界面只能覆盖温度，其余参数由插件控制。
 - **停止符**：插件统一管理停止符（DSH 侧传 `stop` 会报错），以 `<工具调用结束>` 及角色边界为停机信号。
 - **state / adapter**：`rwkv_lightning` 支持上传初始 state（`stateId`）和请求级 `adapterId`，存于服务临时目录（重启需重传）。注意部分老版服务曾忽略 `adapter_id` 回退基模，对照实验前务必先确认生效。
 
@@ -92,7 +95,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 DSH Standard 快照以 `rwk
 ### 格式重问与强制收尾（5 层保底）
 
 - **格式重问（`protocolRetries=2`）**：按「思考没闭合 / 超长 / 其他」附纠正提示最多重问 2 次；用完后若本轮已调过工具则强制收尾，否则直接给兜底总结。
-- **强制收尾触发条件**：达到 `maxSteps=15`、第二次重复调用、调用 `no_tool` 却无文本、重问或拦截超限。
+- **强制收尾触发条件**：达到 `maxSteps=30`、第二次重复调用、调用 `no_tool` 却无文本、重问或拦截超限。
 - **5 层保底**：撤掉工具后依次尝试：① 直接要回答 → ② 强制用 Markdown 作答且禁调工具 → ③ 关思考时预填中文开头（`根据上面的工具结果，`）续写 → ④ 捞取工具调用前非计划性正文（salvage）→ ⑤ 插件生成不编造事实的调用汇总与建议。（若因格式问题进入收尾，模型偶发给出的合法调用仍会执行。）
 
 ---

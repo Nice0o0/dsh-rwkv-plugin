@@ -7,7 +7,7 @@ import type { Context, Volatile } from '@deepseek-ai/cordis'
 import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import z from '@deepseek-ai/schemastery'
 import { RwkvAdapter, type AdapterSettings, type ModelConfig } from './adapter.ts'
-import { DEFAULT_HARNESS } from './core/agent.ts'
+import { DEFAULT_HARNESS, type PostToolReminderMode } from './core/agent.ts'
 import {
   DEFAULT_AUTOFOLD_BACKBONE_MAX_TOKENS,
   DEFAULT_AUTOFOLD_KEEP_RECENT_PAIRS,
@@ -64,6 +64,7 @@ export interface Settings {
   outputRepairs: boolean
   guards: boolean
   duplicateGateMode: 'epoch' | 'bounded' | 'adjacent' | 'off'
+  postToolReminderMode: PostToolReminderMode
   answerOpenerMode: 'default' | 'zh-only' | 'none'
   fallbackSummary: boolean
   editMode: EditMode
@@ -151,6 +152,8 @@ export const Config = z.object({
     .description('Harness interventions: format re-asks, duplicate / failure gates, over-budget think close, answer-stage re-asks and fallbacks. Off: the model\'s output stands.').volatile(),
   duplicateGateMode: z.union(['epoch', 'bounded', 'adjacent', 'off']).default('bounded')
     .description('Duplicate gate mode when guards is true: bounded (default), epoch, adjacent (only consecutive identical calls), or off.').volatile(),
+  postToolReminderMode: z.union(['current_turn', 'failure_only', 'none']).default('current_turn')
+    .description('Per-step post-tool reminder mode for the current turn: current_turn (default: ok + failure reminders), failure_only (omit ok reminder, keep failure reminder), or none (omit both in transcript; guards stay intact).').volatile(),
   answerOpenerMode: z.union(['default', 'zh-only', 'none']).default('zh-only')
     .description('Attempt-2 answer prefill mode: zh-only (default, avoids English opener collision), default, or none.').volatile(),
   fallbackSummary: z.boolean().default(false)
@@ -220,6 +223,7 @@ function settingsOf(config: Config, ctx: Context): AdapterSettings {
       outputRepairs: config.outputRepairs.get(),
       guards: config.guards.get(),
       duplicateGateMode: config.duplicateGateMode.get(),
+      postToolReminderMode: config.postToolReminderMode.get(),
       answerOpenerMode: config.answerOpenerMode.get(),
       fallbackSummary: config.fallbackSummary.get(),
       ...config.taskContract.get() ? { taskContract: config.taskContract.get() } : {},

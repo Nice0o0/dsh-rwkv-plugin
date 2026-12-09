@@ -74,6 +74,8 @@ const { values, positionals } = parseArgs({
     'time-zone': { type: 'string' },
     // Compress rwkv_lightning /v1/batch/completions payloads >= 4 KB with gzip (level 1).
     'compress-request': { type: 'boolean' },
+    // Per-step post-tool reminder mode: 'current_turn' (default), 'failure_only', or 'none'.
+    'post-tool-reminder-mode': { type: 'string' },
     // Experiment only: JSON object of extra rwkv-llm config keys (e.g. taskContract, toolOverrides).
     'plugin-config': { type: 'string' },
     // Multi-session daemon plugin path/URL: disables one-shot runner and serves JSON-RPC on stdio.
@@ -180,6 +182,16 @@ const resolvedHardCap = values['worklist-hard-cap'] !== undefined
 const resolvedCompressRequest = values['compress-request'] !== undefined
   ? values['compress-request']
   : typeof extraPluginConfig.compressRequest === 'boolean' ? extraPluginConfig.compressRequest : undefined
+const resolvedPostToolReminderMode = values['post-tool-reminder-mode']
+  ?? extraPluginConfig.postToolReminderMode
+if (
+  resolvedPostToolReminderMode !== undefined
+  && resolvedPostToolReminderMode !== 'current_turn'
+  && resolvedPostToolReminderMode !== 'failure_only'
+  && resolvedPostToolReminderMode !== 'none'
+) {
+  throw new Error(`--post-tool-reminder-mode must be current_turn, failure_only, or none (got ${String(resolvedPostToolReminderMode)})`)
+}
 if (resolvedMinFold !== undefined && (!Number.isInteger(resolvedMinFold) || resolvedMinFold < 0)) {
   throw new Error(`--worklist-min-fold must be a non-negative integer (got ${String(resolvedMinFold)})`)
 }
@@ -219,6 +231,7 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
   ...(resolvedBackboneMax === undefined ? [] : [`${indent}worklistBackboneMaxTokens: ${resolvedBackboneMax}`]),
   ...(resolvedHardCap === undefined ? [] : [`${indent}worklistHardCapTokens: ${resolvedHardCap}`]),
   ...(resolvedCompressRequest === undefined ? [] : [`${indent}compressRequest: ${resolvedCompressRequest}`]),
+  ...(resolvedPostToolReminderMode === undefined ? [] : [`${indent}postToolReminderMode: ${json(resolvedPostToolReminderMode)}`]),
   ...(values['time-zone'] ? [`${indent}timeZone: ${json(values['time-zone'])}`] : []),
   ...(values['trace-dir'] ? [`${indent}traceDir: ${json(resolve(values['trace-dir']))}`] : []),
   ...Object.entries(extraPluginConfig)
@@ -234,6 +247,7 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
       'worklistBackboneMaxTokens',
       'worklistHardCapTokens',
       'compressRequest',
+      'postToolReminderMode',
     ].includes(key))
     .map(([key, value]) => `${indent}${key}: ${json(value)}`),
   `${indent}models:`,

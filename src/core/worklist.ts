@@ -49,7 +49,14 @@ import {
   type RecordedWorklistNudge,
   type WorklistNudgeKind,
 } from './fold-window.ts'
-import { toolFailureReminder, transcriptEntries, type HistoryItem, type TranscriptOptions } from './policy.ts'
+import {
+  DEFAULT_POST_TOOL_REMINDER_MODE,
+  toolFailureReminder,
+  transcriptEntries,
+  type HistoryItem,
+  type PostToolReminderMode,
+  type TranscriptOptions,
+} from './policy.ts'
 import { cleanChatText, type Entry } from './prompt.ts'
 import { isWorklistTool } from './todo-state.ts'
 import type { WireTool } from './tools.ts'
@@ -137,6 +144,8 @@ export interface FoldWorklistInput {
   readonly keepInitialPlan?: boolean
   /** Extra per-step reminder tokens rendered after each result in active turn (`User: ${POST_TOOL_REMINDER_THINK}\n\n`). */
   readonly reminderTokens?: number
+  /** Per-step post-tool reminder mode for accurate token accounting of ok vs failed results. */
+  readonly postToolReminderMode?: PostToolReminderMode
   /** Tool catalog used to compute exact failure-reminder token overhead when a result failed. */
   readonly tools?: readonly WireTool[]
   /** False (default): include past step reasoning in token count; true: empty `<think></think>`. */
@@ -372,8 +381,12 @@ export function foldWorklist(history: readonly HistoryItem[], input: FoldWorklis
   const backboneMax = input.backboneMaxTokens
     ?? (immediatePriorFold ? DEFAULT_AUTOFOLD_BACKBONE_MAX_TOKENS : DEFAULT_BACKBONE_MAX_TOKENS)
 
-  const baseReminderTok = input.reminderTokens ?? 0
-  const framingTok = baseReminderTok > 0 ? countTokens('System: \n\nAssistant: <think') : 0
+  const reminderMode: PostToolReminderMode = input.postToolReminderMode ?? DEFAULT_POST_TOOL_REMINDER_MODE
+  const baseReminderTok = reminderMode === 'current_turn' ? (input.reminderTokens ?? 0) : 0
+  const includeFailureReminder = reminderMode === 'failure_only' || (reminderMode === 'current_turn' && baseReminderTok > 0)
+  const framingTok = (input.reminderTokens ?? 0) > 0 || input.postToolReminderMode !== undefined
+    ? countTokens('System: \n\nAssistant: <think')
+    : 0
   const baseFixed = input.systemTokens + framingTok
 
   const { priorItems, priorTokens } = foldPriorTurns(
@@ -408,8 +421,8 @@ export function foldWorklist(history: readonly HistoryItem[], input: FoldWorklis
   const emitLiveNudge = input.emitLiveNudge !== false
 
   const reminderTokOfResult = (res: Extract<HistoryItem, { kind: 'result' }>): number => {
-    if (baseReminderTok <= 0) return 0
     if (res.ok) return baseReminderTok
+    if (!includeFailureReminder) return 0
     return countTokens(`User: ${cleanChatText(toolFailureReminder(res.name, res.text, false, input.tools ?? []))}\n\n`)
   }
 
@@ -577,7 +590,10 @@ export function worklistEntries(
   history: readonly HistoryItem[],
   options: WorklistEntryOptions,
 ): { entries: Entry[]; fold: WorklistFoldResult } {
-  const reminderTokens = options.reminders === false || !options.postToolReminder
+  const effectiveMode: PostToolReminderMode | undefined = options.reminders === false
+    ? 'none'
+    : options.postToolReminderMode
+  const reminderTokens = options.reminders === false || !options.postToolReminder || (effectiveMode ?? DEFAULT_POST_TOOL_REMINDER_MODE) !== 'current_turn'
     ? 0
     : countTokens(`User: ${cleanChatText(options.postToolReminder)}\n\n`)
   const fold = foldWorklist(history, {
@@ -589,6 +605,7 @@ export function worklistEntries(
     ...options.keepRecentPairs === undefined ? {} : { keepRecentPairs: options.keepRecentPairs },
     ...options.keepInitialPlan === undefined ? {} : { keepInitialPlan: options.keepInitialPlan },
     reminderTokens,
+    ...effectiveMode === undefined ? {} : { postToolReminderMode: effectiveMode },
     tools: options.tools,
     ...options.historyEmptyThink === undefined ? {} : { historyEmptyThink: options.historyEmptyThink },
     ...options.recordedNudges === undefined ? {} : { recordedNudges: options.recordedNudges },

@@ -896,3 +896,94 @@ test('thinking=empty prefills withheld closed empty think, keeps trained prompt,
     'User: hi\n\nAssistant: <think></think>The file contains BUDGET-READY.',
   )
 })
+
+test('postToolReminderMode supports current_turn (byte-identical default), failure_only, and none while keeping guards intact', async () => {
+  const multiTurnHistory: HistoryItem[] = [
+    { kind: 'user', text: 'Turn 1: check old.txt' },
+    { kind: 'call', id: 'p1', name: 'read_file', args: { path: 'old.txt' } },
+    { kind: 'result', id: 'p1', name: 'read_file', ok: true, text: 'old content' },
+    { kind: 'call', id: 'p2', name: 'read_file', args: { path: 'missing_old.txt' } },
+    { kind: 'result', id: 'p2', name: 'read_file', ok: false, text: 'ENOENT: missing_old.txt' },
+    { kind: 'assistant', text: 'old.txt says old content; missing_old.txt does not exist.' },
+    { kind: 'user', text: 'Turn 2: inspect a.txt and b.txt' },
+    { kind: 'call', id: 'c1', name: 'read_file', args: { path: 'a.txt' } },
+    { kind: 'result', id: 'c1', name: 'read_file', ok: true, text: '1\tBUDGET-READY' },
+    { kind: 'call', id: 'c2', name: 'read_file', args: { path: 'b.txt' } },
+    { kind: 'result', id: 'c2', name: 'read_file', ok: false, text: 'ENOENT: b.txt' },
+  ]
+  const failureText = toolFailureReminder('read_file', 'ENOENT: b.txt', false, tools)
+  const oldFailureText = toolFailureReminder('read_file', 'ENOENT: missing_old.txt', false, tools)
+
+  // 1) Transcript-level parity and exact three-mode semantics
+  const entriesDefault = transcriptEntries(multiTurnHistory, { tools, postToolReminder: POST_TOOL_REMINDER_THINK })
+  const entriesCurrent = transcriptEntries(multiTurnHistory, {
+    tools,
+    postToolReminder: POST_TOOL_REMINDER_THINK,
+    postToolReminderMode: 'current_turn',
+  })
+  assert.deepEqual(entriesCurrent, entriesDefault, 'current_turn must match unset default identically')
+  assert.equal(entriesCurrent.filter(e => e.role === 'user' && e.text === POST_TOOL_REMINDER_THINK).length, 1)
+  assert.equal(entriesCurrent.filter(e => e.role === 'user' && e.text === failureText).length, 1)
+  assert.equal(entriesCurrent.some(e => e.text === oldFailureText), false, 'prior completed turn never gets reminders')
+
+  const entriesFailOnly = transcriptEntries(multiTurnHistory, {
+    tools,
+    postToolReminder: POST_TOOL_REMINDER_THINK,
+    postToolReminderMode: 'failure_only',
+  })
+  assert.equal(entriesFailOnly.some(e => e.text === POST_TOOL_REMINDER_THINK), false, 'failure_only omits ok reminder')
+  assert.equal(entriesFailOnly.filter(e => e.role === 'user' && e.text === failureText).length, 1, 'failure_only keeps current-turn failure reminder')
+  assert.equal(entriesFailOnly.some(e => e.text === oldFailureText), false, 'failure_only omits prior-turn failure reminder')
+
+  const entriesNone = transcriptEntries(multiTurnHistory, {
+    tools,
+    postToolReminder: POST_TOOL_REMINDER_THINK,
+    postToolReminderMode: 'none',
+  })
+  assert.equal(entriesNone.some(e => e.text === POST_TOOL_REMINDER_THINK), false, 'none omits ok reminder')
+  assert.equal(entriesNone.some(e => e.text === failureText), false, 'none omits current-turn failure reminder')
+  assert.equal(entriesNone.some(e => e.text === oldFailureText), false, 'none omits prior-turn failure reminder')
+
+  // 2) End-to-end decideStep prompt bytes: unset === current_turn (0-byte diff), failure_only, and none
+  const genUnset = new ScriptedGenerator(['>Done.</think>a.txt has BUDGET-READY; b.txt is missing.'])
+  const genCurrent = new ScriptedGenerator(['>Done.</think>a.txt has BUDGET-READY; b.txt is missing.'])
+  const genFailOnly = new ScriptedGenerator(['>Done.</think>a.txt has BUDGET-READY; b.txt is missing.'])
+  const genNone = new ScriptedGenerator(['>Done.</think>a.txt has BUDGET-READY; b.txt is missing.'])
+
+  await decideStep({ history: multiTurnHistory, tools, config: { ...harness }, generator: genUnset })
+  await decideStep({ history: multiTurnHistory, tools, config: { ...harness, postToolReminderMode: 'current_turn' }, generator: genCurrent })
+  await decideStep({ history: multiTurnHistory, tools, config: { ...harness, postToolReminderMode: 'failure_only' }, generator: genFailOnly })
+  await decideStep({ history: multiTurnHistory, tools, config: { ...harness, postToolReminderMode: 'none' }, generator: genNone })
+
+  assert.equal(genCurrent.prompts[0], genUnset.prompts[0], 'decideStep prompt must be 100% byte-identical for unset vs current_turn')
+  assert.ok(genCurrent.prompts[0]!.includes(POST_TOOL_REMINDER_THINK))
+  assert.ok(genCurrent.prompts[0]!.includes(failureText))
+
+  assert.equal(genFailOnly.prompts[0]!.includes(POST_TOOL_REMINDER_THINK), false)
+  assert.equal(genFailOnly.prompts[0]!.includes(failureText), true)
+  assert.equal(genFailOnly.prompts[0]!.includes(oldFailureText), false)
+
+  assert.equal(genNone.prompts[0]!.includes(POST_TOOL_REMINDER_THINK), false)
+  assert.equal(genNone.prompts[0]!.includes(failureText), false)
+  assert.equal(genNone.prompts[0]!.includes(oldFailureText), false)
+
+  // 3) Single-variable ablation check: postToolReminderMode='none' keeps guards (protocol re-ask + duplicate call gate) active
+  const noneCfg: HarnessConfig = { ...harness, postToolReminderMode: 'none', guards: true }
+
+  const genProtocolReask = new ScriptedGenerator([
+    { text: '>still thinking without closing', finish: 'length' },
+    '>Recovered.</think>Recovered answer after protocol re-ask.',
+  ])
+  const reaskStep = await decideStep({ history: afterRead, tools, config: noneCfg, generator: genProtocolReask })
+  assert.equal(genProtocolReask.prompts.length, 2, 'guards protocol re-ask still triggers under postToolReminderMode=none')
+  assert.deepEqual(reaskStep.decision, { type: 'final', text: 'Recovered answer after protocol re-ask.', via: 'model' })
+
+  const genDuplicateGate = new ScriptedGenerator([
+    '>Repeat read</think><tool_call>{"name":"read_file","arguments":{"path":"a.txt"}}',
+    '>Okay answer now</think>The file contains BUDGET-READY.',
+  ])
+  const dupStep = await decideStep({ history: afterRead, tools, config: noneCfg, generator: genDuplicateGate })
+  assert.equal(genDuplicateGate.prompts.length, 2, 'guards duplicate call gate still intercepts repeats under postToolReminderMode=none')
+  assert.match(genDuplicateGate.prompts[1]!, /rejected because it repeats a successful call/)
+  assert.deepEqual(dupStep.decision, { type: 'final', text: 'The file contains BUDGET-READY.', via: 'model' })
+})
