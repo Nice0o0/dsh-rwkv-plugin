@@ -20,6 +20,80 @@ export const AGENT_FAST_SAMPLING: SamplingDefaults = {
   penaltyDecay: 0.996,
 }
 
+/**
+ * Config-side sampling input: any subset of the preset. `null` fields are
+ * kept so validation can report them instead of silently falling back.
+ */
+export interface SamplingOverrides {
+  readonly temperature?: number | null
+  readonly topK?: number | null
+  readonly topP?: number | null
+  readonly presencePenalty?: number | null
+  readonly frequencyPenalty?: number | null
+  readonly penaltyDecay?: number | null
+}
+
+/**
+ * Resolves a partial sampling override on top of the agent-fast preset and
+ * validates every field, so a typo in a `--plugin-config` JSON fails with a
+ * readable message instead of silently producing an unusable generation.
+ * No override returns the preset values unchanged (byte-identical defaults for
+ * every existing caller).
+ *
+ * IMPORTANT: this function is also used as a schemastery `transform` callback
+ * for the plugin config schema. Schemastery serializes such a callback with
+ * `Function#toString` and the settings form rehydrates it with `new Function`,
+ * so the body must stay closure-free: no module-scope constants or helpers.
+ */
+export function resolveSampling(overrides?: SamplingOverrides | null): SamplingDefaults {
+  const preset = {
+    temperature: 0.35,
+    topK: 65536,
+    topP: 0.85,
+    presencePenalty: 0.5,
+    frequencyPenalty: 0.2,
+    penaltyDecay: 0.996,
+  }
+  const error = (message: string): Error => new Error(`invalid sampling config: ${message}`)
+  if (overrides === undefined || overrides === null) return preset
+  if (typeof overrides !== 'object' || Array.isArray(overrides)) {
+    throw error(`sampling must be a JSON object (got ${Array.isArray(overrides) ? 'array' : typeof overrides})`)
+  }
+  const given = overrides as Record<string, unknown>
+  const allowed = ['temperature', 'topK', 'topP', 'presencePenalty', 'frequencyPenalty', 'penaltyDecay']
+  const unknown = Object.keys(given).filter(key => !allowed.includes(key))
+  if (unknown.length > 0) throw error(`unknown field(s) ${unknown.join(', ')}; allowed fields: ${allowed.join(', ')}`)
+  const read = (key: string): unknown => (
+    Object.prototype.hasOwnProperty.call(given, key) ? given[key] : (preset as Record<string, number>)[key]
+  )
+  const number = (name: string, value: unknown, options: { minExclusive?: number; max?: number }): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw error(`sampling.${name} must be a finite number (got ${JSON.stringify(value)})`)
+    }
+    if (options.minExclusive !== undefined && value <= options.minExclusive) {
+      throw error(`sampling.${name} must be > ${options.minExclusive} (got ${value})`)
+    }
+    if (options.max !== undefined && value > options.max) {
+      throw error(`sampling.${name} must be <= ${options.max} (got ${value})`)
+    }
+    return value
+  }
+  const integer = (name: string, value: unknown): number => {
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+      throw error(`sampling.${name} must be a non-negative integer (got ${JSON.stringify(value)})`)
+    }
+    return value
+  }
+  return {
+    temperature: number('temperature', read('temperature'), { minExclusive: 0 }),
+    topK: integer('topK', read('topK')),
+    topP: number('topP', read('topP'), { minExclusive: 0, max: 1 }),
+    presencePenalty: number('presencePenalty', read('presencePenalty'), {}),
+    frequencyPenalty: number('frequencyPenalty', read('frequencyPenalty'), {}),
+    penaltyDecay: number('penaltyDecay', read('penaltyDecay'), { minExclusive: 0, max: 1 }),
+  }
+}
+
 export type EditMode = 'tolerant' | 'line-edit' | 'literal'
 export type HistoryMode = 'auto-fold' | 'full' | 'relay' | 'worklist'
 

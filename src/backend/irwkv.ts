@@ -4,13 +4,15 @@
 // internal/continuation/irwkv.
 
 import {
+  BackendError,
+  readCompletionPayload,
   responseError,
   v1Root,
   type GenerateRequest,
   type GenerateResult,
   type Generator,
 } from './generator.ts'
-import { readCompletionStream } from './stream.ts'
+import { finishCompletion, readCompletionStream } from './stream.ts'
 
 export interface IRWKVConfig {
   readonly baseURL: string
@@ -54,7 +56,8 @@ export class IRWKVClient implements Generator {
     const controller = new AbortController()
     const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal
     const stopTokenIds = (this.config.stopTokenIds ?? []).filter(id => id !== 24281)
-    const body = {
+    const logprobs = request.logprobs === true
+    const base = {
       model: this.config.model,
       prompt: request.prompt,
       max_tokens: request.maxTokens,
@@ -67,9 +70,12 @@ export class IRWKVClient implements Generator {
       stop: capServerStops(request.stops),
       ...stopTokenIds.length > 0 ? { stop_token_ids: stopTokenIds } : {},
       add_special_tokens: false,
-      stream: true,
-      stream_options: { include_usage: true },
     }
+    // Non-streaming is the only shape that returns per-token logprobs; with
+    // recording off the request stays the streaming one it always was.
+    const body = logprobs
+      ? { ...base, stream: false, logprobs: true }
+      : { ...base, stream: true, stream_options: { include_usage: true } }
     const response = await fetch(`${this.root}/completions`, {
       method: 'POST',
       headers: {
@@ -81,8 +87,23 @@ export class IRWKVClient implements Generator {
       body: JSON.stringify(body),
       signal,
     })
-    if (!response.ok || response.body === null) throw await responseError(response, this.config.apiKey)
+    if (!response.ok) throw await responseError(response, this.config.apiKey)
     try {
+      if (logprobs) {
+        let completion: unknown
+        try {
+          completion = await response.json()
+        } catch {
+          throw new BackendError('non-streaming completion response is not JSON', 'PROVIDER_PROTOCOL_ERROR')
+        }
+        return finishCompletion(readCompletionPayload(completion), {
+          stops: request.stops,
+          maxTokens: request.maxTokens,
+          loopGuard: this.config.loopGuard ?? true,
+          ...onDelta ? { onDelta } : {},
+        })
+      }
+      if (response.body === null) throw new BackendError('streaming response has no body', 'PROVIDER_PROTOCOL_ERROR')
       return await readCompletionStream(response.body, data => {
         const chunk = data as {
           choices?: { index?: number; text?: string; finish_reason?: string | null; stop_reason?: unknown }[]

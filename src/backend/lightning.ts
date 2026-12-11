@@ -8,13 +8,14 @@ import { gzipSync } from 'node:zlib'
 import { COMPRESS_REQUEST_MIN_BYTES, DEFAULT_COMPRESS_REQUEST } from '../core/defaults.ts'
 import {
   BackendError,
+  readCompletionPayload,
   responseError,
   v1Root,
   type GenerateRequest,
   type GenerateResult,
   type Generator,
 } from './generator.ts'
-import { readCompletionStream } from './stream.ts'
+import { finishCompletion, readCompletionStream } from './stream.ts'
 
 /** rwkv_lightning_cuda rejects state uploads over 512 MiB. */
 export const MAX_STATE_UPLOAD_BYTES = 512 << 20
@@ -77,7 +78,8 @@ export class LightningClient implements Generator {
   async generate(request: GenerateRequest, onDelta?: (text: string) => void): Promise<GenerateResult> {
     const controller = new AbortController()
     const signal = request.signal ? AbortSignal.any([request.signal, controller.signal]) : controller.signal
-    const body = {
+    const logprobs = request.logprobs === true
+    const base = {
       model: this.config.model,
       contents: [request.prompt],
       max_tokens: request.maxTokens,
@@ -88,13 +90,19 @@ export class LightningClient implements Generator {
       alpha_presence: request.sampling.presencePenalty,
       alpha_frequency: request.sampling.frequencyPenalty,
       alpha_decay: request.sampling.penaltyDecay,
-      stream: true,
-      chunk_size: 1,
+    }
+    // Tokens are only sampled once in the non-streaming response, so that is
+    // the only path that can return per-token logprobs; the streaming request
+    // stays byte-identical when recording is off.
+    const body = logprobs
+      ? { ...base, stream: false, logprobs: true }
+      : { ...base, stream: true, chunk_size: 1 }
+    const payload = JSON.stringify({
+      ...body,
       ...this.config.stateId ? { state_id: this.config.stateId } : {},
       ...this.config.adapterId ? { adapter_id: this.config.adapterId } : {},
       ...this.config.password ? { password: this.config.password } : {},
-    }
-    const payload = JSON.stringify(body)
+    })
     const rawBytes = Buffer.from(payload, 'utf8')
     const shouldCompress = (this.config.compressRequest ?? DEFAULT_COMPRESS_REQUEST) && rawBytes.byteLength >= COMPRESS_REQUEST_MIN_BYTES
     const requestBody = shouldCompress ? new Uint8Array(gzipSync(rawBytes, { level: 1 })) : payload
@@ -108,8 +116,23 @@ export class LightningClient implements Generator {
       body: requestBody,
       signal,
     })
-    if (!response.ok || response.body === null) throw await responseError(response, this.config.password)
+    if (!response.ok) throw await responseError(response, this.config.password)
     try {
+      if (logprobs) {
+        let completion: unknown
+        try {
+          completion = await response.json()
+        } catch {
+          throw new BackendError('non-streaming completion response is not JSON', 'PROVIDER_PROTOCOL_ERROR')
+        }
+        return finishCompletion(readCompletionPayload(completion), {
+          stops: request.stops,
+          maxTokens: request.maxTokens,
+          loopGuard: this.config.loopGuard ?? true,
+          ...onDelta ? { onDelta } : {},
+        })
+      }
+      if (response.body === null) throw new BackendError('streaming response has no body', 'PROVIDER_PROTOCOL_ERROR')
       return await readCompletionStream(response.body, data => {
         const chunk = data as {
           choices?: { index?: number; delta?: { content?: string }; finish_reason?: string }[]

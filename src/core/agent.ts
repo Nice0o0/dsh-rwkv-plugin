@@ -4,7 +4,7 @@
 // re-asks, duplicate and failure gates, the forced closeout, and the answer
 // stage fallbacks (runner_turn.go, runner_tool_step.go, think_stop.go).
 
-import type { GenerateRequest, GenerateResult, Generator, Sampling } from '../backend/generator.ts'
+import type { GenerateRequest, GenerateResult, Generator, Sampling, TokenLogprob } from '../backend/generator.ts'
 import { countTokens } from '../tokenizer.ts'
 import {
   AGENT_FAST_SAMPLING,
@@ -82,6 +82,12 @@ export interface HarnessConfig {
   readonly decisionMaxTokens: number
   readonly answerMaxTokens: number
   readonly sampling: Sampling
+  /**
+   * Ask the backend for per-token sampling logprobs (non-streaming request) and
+   * record them on each generation trace. Off: no `logprobs` field is sent and
+   * traces look exactly as before.
+   */
+  readonly recordTokenLogprobs?: boolean
   readonly taskContract?: string
   /** Appended as the system prompt's last line (currentDateLine); absent: no date. */
   readonly dateLine?: string
@@ -133,6 +139,8 @@ export interface GenerationTrace {
   readonly action: string
   readonly outcome: string
   readonly repairs: readonly string[]
+  /** Sampled token logprobs of this stage (only when recordTokenLogprobs is on and the server returned them). */
+  readonly tokenLogprobs?: readonly TokenLogprob[]
   readonly relay?: RelayTrace
   readonly worklist?: WorklistTrace
   readonly fold?: ContextFoldEvent
@@ -226,7 +234,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     label: string,
     prefill?: string,
     options?: { readonly rawAssistantPrefix?: string; readonly extraStops?: readonly string[] },
-  ): Promise<{ output: string; result: GenerateResult; prompt: string; promptTokens: number }> => {
+  ): Promise<{ output: string; result: GenerateResult; prompt: string; promptTokens: number; tokenLogprobs?: readonly TokenLogprob[] }> => {
     const rawPrefix = options?.rawAssistantPrefix
     const prompt = renderPrompt(entries, {
       thinking: config.thinking,
@@ -274,6 +282,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         : config.decisionMaxTokens,
       stops,
       sampling: config.sampling,
+      ...config.recordTokenLogprobs === true ? { logprobs: true } : {},
       ...input.signal ? { signal: input.signal } : {},
       ...input.sessionId ? { sessionId: input.sessionId } : {},
     }
@@ -285,6 +294,11 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       : undefined
     let result = await input.generator.generate(request, onDelta)
     generations++
+    let tokenLogprobs: TokenLogprob[] | undefined = result.tokenLogprobs === undefined ? undefined : [...result.tokenLogprobs]
+    const collectLogprobs = (next: GenerateResult): void => {
+      if (next.tokenLogprobs === undefined) return
+      tokenLogprobs = [...tokenLogprobs ?? [], ...next.tokenLogprobs]
+    }
     let text = result.text
     let spent = result.completionTokens ?? countTokens(text)
     const stepPromptTokens = result.promptTokens ?? countTokens(prompt)
@@ -302,6 +316,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       }
       const next = await input.generator.generate({ ...request, prompt: prompt + text, maxTokens: remaining }, onDelta)
       generations++
+      collectLogprobs(next)
       text += next.text
       spent += next.completionTokens ?? countTokens(next.text)
       result = { ...next, text }
@@ -312,6 +327,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       onDelta?.('\n</think>\n')
       const next = await input.generator.generate({ ...request, prompt: prompt + closed, maxTokens: THINK_CLOSE_TOKENS }, onDelta)
       generations++
+      collectLogprobs(next)
       text = closed + next.text
       spent += next.completionTokens ?? countTokens(next.text)
       result = { ...next, text }
@@ -320,6 +336,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     if (stage === 'card' && config.guards && result.finish === 'length' && (!opening || !thinkOpen(opening + text))) {
       const next = await input.generator.generate({ ...request, prompt: prompt + text, maxTokens: CARD_FINISH_TOKENS }, onDelta)
       generations++
+      collectLogprobs(next)
       text += next.text
       spent += next.completionTokens ?? countTokens(next.text)
       result = { ...next, text }
@@ -329,12 +346,19 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     const output = rawPrefix !== undefined
       ? `${rawPrefix.trimStart()}${text}`
       : (hasOpenThink || hasClosedWithheldThink) ? reconstructOutput(text, config.thinking) : text
-    return { output, result: { ...result, text }, prompt, promptTokens: stepPromptTokens }
+    return {
+      output,
+      result: { ...result, text },
+      prompt,
+      promptTokens: stepPromptTokens,
+      ...tokenLogprobs === undefined ? {} : { tokenLogprobs },
+    }
   }
 
   const traced = (
     stage: 'decision' | 'answer' | 'card', prompt: string, output: string, result: GenerateResult, action: Action,
     outcome: string, gateRepairs: readonly string[] = [], relay?: RelayTrace, stepPromptTokens?: number,
+    tokenLogprobs?: readonly TokenLogprob[],
   ) => {
     const parsed = action.type === 'tool' || action.type === 'exit' ? action.repairs : []
     const attachFold = !foldTraced && stage !== 'card' && stepFoldEvent !== undefined ? stepFoldEvent : undefined
@@ -344,6 +368,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       repairs: [...parsed, ...gateRepairs],
       ...stepPromptTokens === undefined ? {} : { promptTokens: stepPromptTokens },
       ...result.stop === undefined ? {} : { stop: result.stop },
+      ...tokenLogprobs === undefined ? {} : { tokenLogprobs },
       ...relay === undefined ? {} : { relay },
       ...stage === 'decision' && worklistTrace !== undefined ? { worklist: worklistTrace } : {},
       ...attachFold === undefined ? {} : { fold: attachFold },
@@ -363,15 +388,24 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
 
   const writeCard = async (need: RelayNeed, cards: readonly RelayCard[]): Promise<RelayCard> => {
     let text = ''
-    let pending: { output: string; result: GenerateResult; prompt: string; promptTokens: number } | undefined
+    let pending: {
+      output: string
+      result: GenerateResult
+      prompt: string
+      promptTokens: number
+      tokenLogprobs?: readonly TokenLogprob[]
+    } | undefined
     try {
       const entries: Entry[] = [
         { role: 'system', text: system },
         ...recapEntries(input.history, cards, need, { tools, postToolReminder: '' }),
       ]
-      const { output, result, prompt, promptTokens: cardPromptTokens } = await generate(entries, 'card', 'handoff recap')
+      const { output, result, prompt, promptTokens: cardPromptTokens, tokenLogprobs } = await generate(entries, 'card', 'handoff recap')
       text = cleanCardText(output)
-      pending = { output, result, prompt, promptTokens: cardPromptTokens }
+      pending = {
+        output, result, prompt, promptTokens: cardPromptTokens,
+        ...tokenLogprobs === undefined ? {} : { tokenLogprobs },
+      }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error
     }
@@ -379,7 +413,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     const card = makeCard(input.history, need, text !== '' ? text : fallbackCard(input.history, need, budget))
     const relay: RelayTrace = { from: need.start, to: need.end, turn: need.turn, fallback: text === '', card: card.text }
     if (pending !== undefined) {
-      traced('card', pending.prompt, pending.output, pending.result, { type: 'final', text }, text === '' ? 'card-empty' : 'card', [], relay, pending.promptTokens)
+      traced('card', pending.prompt, pending.output, pending.result, { type: 'final', text }, text === '' ? 'card-empty' : 'card', [], relay, pending.promptTokens, pending.tokenLogprobs)
     } else if (hooks?.trace !== undefined) {
       hooks.trace({
         stage: 'card', prompt: '', output: '', finish: 'error', action: 'card', outcome: 'card-failed', repairs: [], relay,
@@ -469,7 +503,8 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
           ...extraStops === undefined ? {} : { extraStops },
         }
         : undefined
-      let { output, result, prompt, promptTokens: answerPromptTokens } = await generate(staged, 'answer', attempt === 0 ? 'answer' : 'answer re-ask', opener, genOpts)
+      let { output, result, prompt, promptTokens: answerPromptTokens, tokenLogprobs } = await generate(staged, 'answer', attempt === 0 ? 'answer' : 'answer re-ask', opener, genOpts)
+      let answerLogprobs = tokenLogprobs
       const closedThink = extractThinkInner(output)
       if (closedThink !== '') priorThink = closedThink
       lastOutput = opener ? `${opener}${output}` : output
@@ -492,6 +527,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         result = retry.result
         prompt = retry.prompt
         answerPromptTokens = retry.promptTokens
+        answerLogprobs = retry.tokenLogprobs
         lastOutput = output
         outputs.push(lastOutput)
         action = parseAction(lastOutput, result.finish, parseOptions)
@@ -499,22 +535,22 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       if (allowTools && action.type === 'tool' && state.steps < config.maxSteps) {
         const gated = gateToolCall(action, state, tools, config, true)
         if (gated.type === 'run') {
-          traced('answer', prompt, output, result, action, 'run', gated.repairs, undefined, answerPromptTokens)
+          traced('answer', prompt, output, result, action, 'run', gated.repairs, undefined, answerPromptTokens, answerLogprobs)
           return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs, 'answer_stage_tool'] })
         }
       }
       if (action.type === 'final' && !action.text.toLowerCase().includes('<tool_call')) {
         const text = cleanFinalText(action.text)
         if (text !== '') {
-          traced('answer', prompt, output, result, action, 'final', [], undefined, answerPromptTokens)
+          traced('answer', prompt, output, result, action, 'final', [], undefined, answerPromptTokens, answerLogprobs)
           return done({ type: 'final', text, via: 'answer-stage' })
         }
       }
       if (action.type === 'exit' && action.answer !== '') {
-        traced('answer', prompt, output, result, action, 'final', [], undefined, answerPromptTokens)
+        traced('answer', prompt, output, result, action, 'final', [], undefined, answerPromptTokens, answerLogprobs)
         return done({ type: 'final', text: action.answer, via: 'answer-stage' })
       }
-      traced('answer', prompt, output, result, action, config.guards ? 're-ask' : 'raw', [], undefined, answerPromptTokens)
+      traced('answer', prompt, output, result, action, config.guards ? 're-ask' : 'raw', [], undefined, answerPromptTokens, answerLogprobs)
       if (attempt === 0) staged.push({ role: 'user', text: ANSWER_STAGE_REASK })
     }
     if (!config.guards) return done(rawFinal(lastOutput))
@@ -534,11 +570,11 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   let blockedRetries = 0
   for (let attempt = 0; attempt < config.protocolRetries + 4; attempt++) {
     const label = attempt === 0 ? 'decide' : 're-ask'
-    const { output, result, prompt, promptTokens: decisionPromptTokens } = await generate([...base, ...extra], 'decision', label)
+    const { output, result, prompt, promptTokens: decisionPromptTokens, tokenLogprobs: decisionLogprobs } = await generate([...base, ...extra], 'decision', label)
     decisionOutputs.push(output)
     if (result.finish === 'cancelled') throw new DOMException('aborted', 'AbortError')
     const action = parseAction(output, result.finish, parseOptions)
-    const note = (outcome: string, gateRepairs?: readonly string[]) => traced('decision', prompt, output, result, action, outcome, gateRepairs, undefined, decisionPromptTokens)
+    const note = (outcome: string, gateRepairs?: readonly string[]) => traced('decision', prompt, output, result, action, outcome, gateRepairs, undefined, decisionPromptTokens, decisionLogprobs)
     switch (action.type) {
       case 'final': {
         const text = cleanFinalText(action.text)

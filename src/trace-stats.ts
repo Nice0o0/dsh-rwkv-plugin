@@ -15,6 +15,8 @@ export interface TraceRecord {
   readonly action?: string
   readonly outcome?: string
   readonly repairs?: readonly string[]
+  /** recordTokenLogprobs only: sampled token logprobs (behavior policy logp) for this generation. */
+  readonly tokenLogprobs?: readonly { readonly token: string; readonly logprob: number; readonly tokenId?: number }[]
   readonly decision?: string
   readonly attempts?: number
   readonly generations?: number

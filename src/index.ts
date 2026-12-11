@@ -18,6 +18,7 @@ import {
   DEFAULT_WORKLIST_EPOCH_TARGET_TOKENS,
   DEFAULT_WORKLIST_EXEMPT_RESULT_TOKENS,
   DEFAULT_WORKLIST_MIN_FOLD_TOKENS,
+  resolveSampling,
   type EditMode,
   type HistoryMode,
 } from './core/defaults.ts'
@@ -83,6 +84,7 @@ export interface Settings {
   worklistPinUneditedRead: boolean
   recordTraces: boolean
   traceDir: string
+  recordTokenLogprobs: boolean
 }
 
 /**
@@ -110,6 +112,16 @@ const Model = z.object({
   historyEmptyThink: z.boolean().description('Overrides historyEmptyThink for this model.'),
 })
 
+/**
+ * `DSH_RWKV_RECORD_LOGPROBS=1` turns token-logprob recording on when the plugin
+ * config does not say anything about it (headless/eval runs that only set env).
+ */
+const RECORD_TOKEN_LOGPROBS_ENV = (process.env.DSH_RWKV_RECORD_LOGPROBS ?? '').trim().toLowerCase()
+const DEFAULT_RECORD_TOKEN_LOGPROBS = RECORD_TOKEN_LOGPROBS_ENV === '1'
+  || RECORD_TOKEN_LOGPROBS_ENV === 'true'
+  || RECORD_TOKEN_LOGPROBS_ENV === 'yes'
+  || RECORD_TOKEN_LOGPROBS_ENV === 'on'
+
 export const Config = z.object({
   providers: z.array(z.string()).default(['rwkv']).description('Provider routes this adapter serves.'),
   models: z.array(Model).default([]).volatile(),
@@ -122,14 +134,19 @@ export const Config = z.object({
   protocolRetries: z.natural().default(DEFAULT_HARNESS.protocolRetries).volatile(),
   decisionMaxTokens: z.natural().default(DEFAULT_HARNESS.decisionMaxTokens).volatile(),
   answerMaxTokens: z.natural().default(DEFAULT_HARNESS.answerMaxTokens).volatile(),
-  sampling: z.object({
+  // Partial override of the agent-fast preset; resolveSampling() fills the
+  // omitted fields and rejects unusable values at config-load time with a
+  // field-level message (also what a --plugin-config JSON goes through).
+  sampling: z.transform(z.object({
     temperature: z.number().default(DEFAULT_HARNESS.sampling.temperature),
     topK: z.natural().default(DEFAULT_HARNESS.sampling.topK),
     topP: z.number().default(DEFAULT_HARNESS.sampling.topP),
     presencePenalty: z.number().default(DEFAULT_HARNESS.sampling.presencePenalty),
     frequencyPenalty: z.number().default(DEFAULT_HARNESS.sampling.frequencyPenalty),
     penaltyDecay: z.number().default(DEFAULT_HARNESS.sampling.penaltyDecay),
-  }).default(DEFAULT_HARNESS.sampling).description('Defaults are the agent-fast preset.').volatile(),
+  }), resolveSampling)
+    .default({})
+    .description('Partial override of the agent-fast sampling preset (T 0.35, topK 65536, topP 0.85, presence 0.5, frequency 0.2, decay 0.996). Omitted fields keep the preset value; invalid values (T <= 0, topP outside (0,1], ...) are rejected with a clear error. Applies to headless/eval --plugin-config JSON too.').volatile(),
   taskContract: z.string().default('').description('Appended to the RWKV system prompt as "Task-specific contract".').volatile(),
   toolMode: z.union(['mapped', 'passthrough']).default('mapped')
     .description('mapped: only DSH tools with an RWKV-trained counterpart (read/write/edit/glob/grep/bash/web); passthrough: all offered tools.').volatile(),
@@ -189,6 +206,8 @@ export const Config = z.object({
   recordTraces: z.boolean().default(true)
     .description('Write RWKV traces (prompt bytes + raw output, outcome, repairs) to disk: rwkv-trace.jsonl next to each DSH session log, or traceDir. They are always kept in memory for the RWKV tab.').volatile(),
   traceDir: z.string().default('').description('Custom trace directory (<session>.jsonl per session); empty = next to the DSH session logs.').volatile(),
+  recordTokenLogprobs: z.boolean().default(DEFAULT_RECORD_TOKEN_LOGPROBS)
+    .description('Ask the backend for per-token sampling logprobs (non-streaming request) and record them on each generation trace for behavior logp / IS. Off (default): no logprobs are requested and traces are unchanged. DSH_RWKV_RECORD_LOGPROBS=1 sets the default when unset here.').volatile(),
 })
 
 function traceLocationOf(config: Config): TraceLocation {
@@ -219,13 +238,14 @@ function settingsOf(config: Config, ctx: Context): AdapterSettings {
       protocolRetries: config.protocolRetries.get(),
       decisionMaxTokens: config.decisionMaxTokens.get(),
       answerMaxTokens: config.answerMaxTokens.get(),
-      sampling: config.sampling.get(),
+      sampling: resolveSampling(config.sampling.get()),
       outputRepairs: config.outputRepairs.get(),
       guards: config.guards.get(),
       duplicateGateMode: config.duplicateGateMode.get(),
       postToolReminderMode: config.postToolReminderMode.get(),
       answerOpenerMode: config.answerOpenerMode.get(),
       fallbackSummary: config.fallbackSummary.get(),
+      recordTokenLogprobs: config.recordTokenLogprobs.get(),
       ...config.taskContract.get() ? { taskContract: config.taskContract.get() } : {},
     },
     toolMode: config.toolMode.get(),
@@ -260,6 +280,14 @@ function settingsOf(config: Config, ctx: Context): AdapterSettings {
 }
 
 export function apply(ctx: Context, config: Config): void {
+  // Fail at load time, not on the first request, when a profile or
+  // --plugin-config JSON carries an unusable sampling override.
+  const sampling = resolveSampling(config.sampling.get())
+  console.log(
+    `[rwkv-llm] sampling temperature=${sampling.temperature} topK=${sampling.topK} topP=${sampling.topP}`
+    + ` presencePenalty=${sampling.presencePenalty} frequencyPenalty=${sampling.frequencyPenalty} penaltyDecay=${sampling.penaltyDecay}`
+    + `${config.recordTokenLogprobs.get() ? ' recordTokenLogprobs=on' : ''}`,
+  )
   const adapter = new RwkvAdapter(() => settingsOf(config, ctx))
   ctx.llm.registerAdapter(config.providers, adapter)
   ;(ctx as unknown as { provide: (service: string, value: unknown) => void }).provide(

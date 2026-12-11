@@ -26,6 +26,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
+import { resolveSampling } from '../src/core/defaults.ts'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -136,6 +137,32 @@ const pluginRows = values.installed
   : ['- insert:', '    - id: rwkv-llm', `      name: ${json(pathToFileURL(entry).href)}`, '      config:']
 const indent = values.installed ? '    ' : '        '
 const extraPluginConfig = values['plugin-config'] ? JSON.parse(values['plugin-config']) as Record<string, unknown> : {}
+// Validate a sampling override here, before DSH starts, so a bad eval/collection
+// JSON fails with a readable message instead of a failed run or silent defaults.
+let resolvedSampling
+if (extraPluginConfig.sampling !== undefined) {
+  try {
+    resolvedSampling = resolveSampling(extraPluginConfig.sampling as Record<string, unknown>)
+  } catch (error) {
+    // No stack trace: the eval launcher only needs the field-level message.
+    process.stderr.write(`[headless] ${error instanceof Error ? error.message : String(error)}\n`)
+    process.exit(2)
+  }
+}
+if (resolvedSampling !== undefined) {
+  process.stderr.write(
+    `[headless] sampling override: temperature=${resolvedSampling.temperature} topK=${resolvedSampling.topK}`
+    + ` topP=${resolvedSampling.topP} presencePenalty=${resolvedSampling.presencePenalty}`
+    + ` frequencyPenalty=${resolvedSampling.frequencyPenalty} penaltyDecay=${resolvedSampling.penaltyDecay}\n`,
+  )
+}
+const RECORD_LOGPROBS_ENV = /^(1|true|yes|on)$/i.test((process.env.DSH_RWKV_RECORD_LOGPROBS ?? '').trim())
+const recordTokenLogprobs = typeof extraPluginConfig.recordTokenLogprobs === 'boolean'
+  ? extraPluginConfig.recordTokenLogprobs
+  : RECORD_LOGPROBS_ENV
+if (recordTokenLogprobs) {
+  process.stderr.write('[headless] recording per-token sampling logprobs (non-streaming completions)\n')
+}
 const resolvedThinking = values.thinking
   ?? (typeof extraPluginConfig.thinking === 'string' ? extraPluginConfig.thinking : undefined)
   ?? 'full'
@@ -231,6 +258,7 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
   ...(resolvedBackboneMax === undefined ? [] : [`${indent}worklistBackboneMaxTokens: ${resolvedBackboneMax}`]),
   ...(resolvedHardCap === undefined ? [] : [`${indent}worklistHardCapTokens: ${resolvedHardCap}`]),
   ...(resolvedCompressRequest === undefined ? [] : [`${indent}compressRequest: ${resolvedCompressRequest}`]),
+  ...(resolvedSampling === undefined ? [] : [`${indent}sampling: ${json(resolvedSampling)}`]),
   ...(resolvedPostToolReminderMode === undefined ? [] : [`${indent}postToolReminderMode: ${json(resolvedPostToolReminderMode)}`]),
   ...(values['time-zone'] ? [`${indent}timeZone: ${json(values['time-zone'])}`] : []),
   ...(values['trace-dir'] ? [`${indent}traceDir: ${json(resolve(values['trace-dir']))}`] : []),
@@ -248,6 +276,7 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
       'worklistHardCapTokens',
       'compressRequest',
       'postToolReminderMode',
+      'sampling',
     ].includes(key))
     .map(([key, value]) => `${indent}${key}: ${json(value)}`),
   `${indent}models:`,

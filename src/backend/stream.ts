@@ -4,8 +4,10 @@ import {
   feedDelta,
   LoopGuard,
   sseData,
+  type CompletionPayload,
   type GenerateResult,
   type StreamState,
+  type TokenLogprob,
 } from './generator.ts'
 import type { FinishReason } from '../core/parse.ts'
 
@@ -94,4 +96,64 @@ export async function readCompletionStream(
   }
   flushPending(state, options.onDelta)
   return result(finish)
+}
+
+export interface FinishCompletionOptions {
+  readonly stops: readonly string[]
+  readonly maxTokens: number
+  readonly loopGuard: boolean
+  readonly onDelta?: (text: string) => void
+}
+
+/**
+ * Keeps only the logprobs whose tokens prefix the text kept after stop
+ * matching; a stop string or a loop-guard cut can drop the tail (or a partial
+ * final token), and behavior logp must stay aligned with the recorded output.
+ */
+function alignTokenLogprobs(tokens: readonly TokenLogprob[], text: string): readonly TokenLogprob[] | undefined {
+  let offset = 0
+  const kept: TokenLogprob[] = []
+  for (const entry of tokens) {
+    const end = offset + entry.token.length
+    if (end > text.length || text.slice(offset, end) !== entry.token) break
+    kept.push(entry)
+    offset = end
+  }
+  return kept.length > 0 ? kept : undefined
+}
+
+/**
+ * Applies the same client-side stop matching, loop guard, and finish-reason
+ * normalization to a non-streaming completion that `readCompletionStream`
+ * applies to the SSE deltas, so the logprob-recording path cannot change the
+ * decoded text or the stop semantics of a step.
+ */
+export function finishCompletion(payload: CompletionPayload, options: FinishCompletionOptions): GenerateResult {
+  const state: StreamState = { text: '', pending: '' }
+  if (options.loopGuard) state.guard = new LoopGuard()
+  const ended = feedDelta(state, payload.text, options.stops, options.onDelta)
+  let finish: FinishReason = finishOf(payload.finish)
+  if (ended === 'stop') finish = 'stop'
+  else if (ended === 'length') finish = 'length'
+  else flushPending(state, options.onDelta)
+  const stop = state.stop ?? payload.stop
+  const completionTokens = payload.completionTokens
+    ?? (payload.tokenLogprobs === undefined ? undefined : payload.tokenLogprobs.length)
+  const capped = ended === undefined
+    && finish !== 'cancelled'
+    && options.maxTokens > 0
+    && completionTokens !== undefined
+    && completionTokens >= options.maxTokens * 0.98
+    && stop === undefined
+  const tokenLogprobs = payload.tokenLogprobs === undefined
+    ? undefined
+    : alignTokenLogprobs(payload.tokenLogprobs, state.text)
+  return {
+    text: state.text,
+    finish: capped ? 'length' : finish,
+    ...stop === undefined ? {} : { stop },
+    ...payload.promptTokens === undefined ? {} : { promptTokens: payload.promptTokens },
+    ...completionTokens === undefined ? {} : { completionTokens },
+    ...tokenLogprobs === undefined ? {} : { tokenLogprobs },
+  }
 }

@@ -18,6 +18,19 @@ export interface GenerateRequest {
   readonly signal?: AbortSignal
   /** Sticks a multi-card gateway to one card so the prefix cache hits across steps. */
   readonly sessionId?: string
+  /**
+   * Ask the server for the sampled token logprobs. The backends then use the
+   * non-streaming completion path (logprobs are only defined there) and return
+   * them in `GenerateResult.tokenLogprobs`.
+   */
+  readonly logprobs?: boolean
+}
+
+/** One generated token with its sampling logprob (behavior policy logp for IS/RL). */
+export interface TokenLogprob {
+  readonly token: string
+  readonly logprob: number
+  readonly tokenId?: number
 }
 
 export interface GenerateResult {
@@ -27,6 +40,8 @@ export interface GenerateResult {
   readonly stop?: string
   readonly promptTokens?: number
   readonly completionTokens?: number
+  /** Only set when the request asked for `logprobs` and the server returned them. */
+  readonly tokenLogprobs?: readonly TokenLogprob[]
 }
 
 export interface Generator {
@@ -185,6 +200,94 @@ export async function responseError(response: Response, secret?: string): Promis
   if (secret) body = body.split(secret).join('[REDACTED]')
   const code = response.status === 413 ? 'PAYLOAD_TOO_LARGE' : response.status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'PROVIDER_HTTP_ERROR'
   return new BackendError(`HTTP ${response.status}: ${body || response.statusText}`, code, response.status)
+}
+
+/** Non-streaming completion body normalized across the chat and legacy completion shapes. */
+export interface CompletionPayload {
+  readonly text: string
+  readonly finish?: string
+  readonly stop?: string
+  readonly promptTokens?: number
+  readonly completionTokens?: number
+  readonly tokenLogprobs?: readonly TokenLogprob[]
+}
+
+interface CompletionChoice {
+  index?: number
+  text?: unknown
+  finish_reason?: unknown
+  stop_reason?: unknown
+  message?: { content?: unknown }
+  delta?: { content?: unknown }
+  logprobs?: {
+    content?: unknown
+    tokens?: unknown
+    token_logprobs?: unknown
+    token_ids?: unknown
+  } | null
+}
+
+function choiceText(choice: CompletionChoice): string {
+  const content = choice.message?.content ?? choice.text ?? choice.delta?.content
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content.map(part => (part as { text?: unknown } | null)?.text).filter((text): text is string => typeof text === 'string').join('')
+  }
+  return ''
+}
+
+function choiceTokenLogprobs(choice: CompletionChoice): TokenLogprob[] | undefined {
+  const logprobs = choice.logprobs
+  if (logprobs === undefined || logprobs === null) return undefined
+  const tokens: TokenLogprob[] = []
+  if (Array.isArray(logprobs.content)) {
+    for (const entry of logprobs.content as ({ token?: unknown; logprob?: unknown; token_id?: unknown; tokenId?: unknown } | null)[]) {
+      if (typeof entry?.token !== 'string' || typeof entry.logprob !== 'number') continue
+      const tokenId = typeof entry.token_id === 'number' ? entry.token_id : typeof entry.tokenId === 'number' ? entry.tokenId : undefined
+      tokens.push({ token: entry.token, logprob: entry.logprob, ...tokenId === undefined ? {} : { tokenId } })
+    }
+  } else if (Array.isArray(logprobs.tokens) && Array.isArray(logprobs.token_logprobs)) {
+    // Legacy completions shape: parallel `tokens` / `token_logprobs` / `token_ids`.
+    const ids = Array.isArray(logprobs.token_ids) ? logprobs.token_ids : []
+    for (let index = 0; index < logprobs.tokens.length; index++) {
+      const token = logprobs.tokens[index]
+      const logprob = logprobs.token_logprobs[index]
+      if (typeof token !== 'string' || typeof logprob !== 'number') continue
+      const id = ids[index]
+      tokens.push({ token, logprob, ...typeof id === 'number' ? { tokenId: id } : {} })
+    }
+  }
+  return tokens.length > 0 ? tokens : undefined
+}
+
+/**
+ * Reads an OpenAI-style non-streaming completion (`/v1/batch/completions` with
+ * `stream: false` or `/v1/completions`), including the per-token logprobs the
+ * logprob-recording mode asks for.
+ */
+export function readCompletionPayload(payload: unknown): CompletionPayload {
+  const body = (payload ?? {}) as {
+    choices?: CompletionChoice[]
+    usage?: { prompt_tokens?: unknown; completion_tokens?: unknown } | null
+    error?: unknown
+    object?: unknown
+    message?: unknown
+  }
+  if (body.error !== undefined || body.object === 'error') {
+    const message = typeof body.message === 'string' ? body.message : JSON.stringify(body.error ?? body)
+    throw new BackendError(`completion error: ${message}`, 'PROVIDER_PROTOCOL_ERROR')
+  }
+  const choices = Array.isArray(body.choices) ? body.choices : []
+  const choice = choices.find(item => (item?.index ?? 0) === 0) ?? choices[0]
+  const tokenLogprobs = choice === undefined ? undefined : choiceTokenLogprobs(choice)
+  return {
+    text: choice === undefined ? '' : choiceText(choice),
+    ...typeof choice?.finish_reason === 'string' ? { finish: choice.finish_reason } : {},
+    ...typeof choice?.stop_reason === 'string' ? { stop: choice.stop_reason } : {},
+    ...typeof body.usage?.prompt_tokens === 'number' ? { promptTokens: body.usage.prompt_tokens } : {},
+    ...typeof body.usage?.completion_tokens === 'number' ? { completionTokens: body.usage.completion_tokens } : {},
+    ...tokenLogprobs === undefined ? {} : { tokenLogprobs },
+  }
 }
 
 /** Normalizes a configured base URL to its /v1 root. */
