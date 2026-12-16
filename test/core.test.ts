@@ -326,6 +326,29 @@ test('a think that runs out of budget is closed in place and the model continues
   assert.ok(generator.prompts[1]!.endsWith('Check the cases again.\n</think>\n'))
 })
 
+test('a looping open thought ends without synthetic continuation or protocol re-ask', async () => {
+  const text = '>' + '我还需要再检查一遍同一个文件。'.repeat(220)
+  const generator = new ScriptedGenerator([{ text, finish: 'length' }, 'should not run'])
+  const outcomes: string[] = []
+  const step = await decideStep({ history: afterRead, tools: editTools, config: harness, generator,
+    hooks: { trace: t => outcomes.push(t.outcome) } })
+  assert.equal(step.decision.type, 'final')
+  assert.equal(generator.prompts.length, 1)
+  assert.deepEqual(outcomes, ['loop-cutoff'])
+  assert.ok(step.decision.type === 'final' && !step.decision.text.includes('同一个文件'))
+})
+
+test('diverse long thoughts and opt-out still allow a tool after the budget', async () => {
+  for (const loopGuard of [true, false]) {
+    const text = '>' + (loopGuard ? Array.from({ length: 320 }, (_, i) => 'Check case ' + i).join(' ') : 'repeat '.repeat(400))
+    const generator = new ScriptedGenerator([{ text, finish: 'length' },
+      '<tool_call>{"name":"bash","arguments":{"command":"python3 a.py"}}'])
+    const step = await decideStep({ history: afterRead, tools: editTools, config: { ...harness, loopGuard }, generator })
+    assert.equal(step.decision.type, 'tool')
+    assert.equal(generator.prompts.length, 2)
+  }
+})
+
 test('closeout after unparseable output runs a valid tool call; a policy closeout still refuses it', async () => {
   const generator = new ScriptedGenerator([
     '>a</think>', '>b</think>', '>c</think>',

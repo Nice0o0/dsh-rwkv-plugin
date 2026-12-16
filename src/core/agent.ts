@@ -4,6 +4,7 @@
 // re-asks, duplicate and failure gates, the forced closeout, and the answer
 // stage fallbacks (runner_turn.go, runner_tool_step.go, think_stop.go).
 
+import { deflateSync } from 'node:zlib'
 import type { GenerateRequest, GenerateResult, Generator, Sampling, TokenLogprob } from '../backend/generator.ts'
 import { countTokens } from '../tokenizer.ts'
 import {
@@ -70,6 +71,23 @@ export type { ContextFoldEvent, Decision, FinalVia, PostToolReminderMode }
 
 export const DECISION_STOPS = ['</tool_call>', '\nUser:', '\nSystem:', '\nTool:'] as const
 
+// Check only unfinished reasoning. Never inspect a tool payload or a closed thought.
+function loopingThought(text: string): boolean {
+  const tail = Array.from(text.trimEnd()).slice(-2048)
+  if (tail.length < 1536) return false
+  const bytes = Buffer.from(tail.join(''))
+  if (deflateSync(bytes, { level: 6 }).length > 0.06 * bytes.length) return false
+  const seen = new Set<string>()
+  let fresh = 0
+  const count = tail.length - 23
+  for (let i = 0; i < count; i++) {
+    const gram = tail.slice(i, i + 24).join('')
+    if (i >= count - 768 && !seen.has(gram) && ++fresh >= 39) return false
+    seen.add(gram)
+  }
+  return true
+}
+
 export interface HarnessConfig {
   readonly thinking: ThinkingMode
   readonly historyEmptyThink: boolean
@@ -102,6 +120,7 @@ export interface HarnessConfig {
    * summary fallbacks.
    */
   readonly guards: boolean
+  readonly loopGuard?: boolean
   /** Duplicate gate mode when `guards` is true: 'epoch' (default), 'bounded', 'adjacent', or 'off'. */
   readonly duplicateGateMode?: DuplicateGateMode
   /** Per-step post-tool reminder mode in the current turn: 'current_turn' (default), 'failure_only', or 'none'. */
@@ -234,7 +253,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     label: string,
     prefill?: string,
     options?: { readonly rawAssistantPrefix?: string; readonly extraStops?: readonly string[] },
-  ): Promise<{ output: string; result: GenerateResult; prompt: string; promptTokens: number; tokenLogprobs?: readonly TokenLogprob[] }> => {
+  ): Promise<{ loopCutoff: boolean; output: string; result: GenerateResult; prompt: string; promptTokens: number; tokenLogprobs?: readonly TokenLogprob[] }> => {
     const rawPrefix = options?.rawAssistantPrefix
     const prompt = renderPrompt(entries, {
       thinking: config.thinking,
@@ -322,7 +341,9 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       result = { ...next, text }
     }
 
-    if (config.guards && result.finish === 'length' && opening !== '' && thinkOpen(opening + text)) {
+    const needsClose = config.guards && result.finish === 'length' && opening !== '' && thinkOpen(opening + text)
+    const loopCutoff = needsClose && config.loopGuard !== false && loopingThought(text)
+    if (needsClose && !loopCutoff) {
       const closed = `${text.trimEnd()}\n</think>\n`
       onDelta?.('\n</think>\n')
       const next = await input.generator.generate({ ...request, prompt: prompt + closed, maxTokens: THINK_CLOSE_TOKENS }, onDelta)
@@ -348,6 +369,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       : (hasOpenThink || hasClosedWithheldThink) ? reconstructOutput(text, config.thinking) : text
     return {
       output,
+      loopCutoff,
       result: { ...result, text },
       prompt,
       promptTokens: stepPromptTokens,
@@ -389,6 +411,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   const writeCard = async (need: RelayNeed, cards: readonly RelayCard[]): Promise<RelayCard> => {
     let text = ''
     let pending: {
+      loopCutoff: boolean
       output: string
       result: GenerateResult
       prompt: string
@@ -400,10 +423,10 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         { role: 'system', text: system },
         ...recapEntries(input.history, cards, need, { tools, postToolReminder: '' }),
       ]
-      const { output, result, prompt, promptTokens: cardPromptTokens, tokenLogprobs } = await generate(entries, 'card', 'handoff recap')
-      text = cleanCardText(output)
+      const { output, result, loopCutoff, prompt, promptTokens: cardPromptTokens, tokenLogprobs } = await generate(entries, 'card', 'handoff recap')
+      text = loopCutoff ? '' : cleanCardText(output)
       pending = {
-        output, result, prompt, promptTokens: cardPromptTokens,
+        output, result, loopCutoff, prompt, promptTokens: cardPromptTokens,
         ...tokenLogprobs === undefined ? {} : { tokenLogprobs },
       }
     } catch (error) {
@@ -413,7 +436,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     const card = makeCard(input.history, need, text !== '' ? text : fallbackCard(input.history, need, budget))
     const relay: RelayTrace = { from: need.start, to: need.end, turn: need.turn, fallback: text === '', card: card.text }
     if (pending !== undefined) {
-      traced('card', pending.prompt, pending.output, pending.result, { type: 'final', text }, text === '' ? 'card-empty' : 'card', [], relay, pending.promptTokens, pending.tokenLogprobs)
+      traced('card', pending.prompt, pending.output, pending.result, { type: 'final', text }, pending.loopCutoff ? 'loop-cutoff' : text === '' ? 'card-empty' : 'card', [], relay, pending.promptTokens, pending.tokenLogprobs)
     } else if (hooks?.trace !== undefined) {
       hooks.trace({
         stage: 'card', prompt: '', output: '', finish: 'error', action: 'card', outcome: 'card-failed', repairs: [], relay,
@@ -467,6 +490,12 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     ]
   }
 
+  const interrupted = () => done({
+    type: 'final', via: 'summary',
+    text: isChinese(state.task) ? '检测到重复推理，本轮已中断，任务完成情况尚未确认。'
+      : 'Stopped due to repetitive reasoning. Task completion is unverified.',
+  })
+
   const answerStage = async (entries: readonly Entry[], prelude: readonly string[], allowTools = false): Promise<StepResult> => {
     const trimmedEntries = liveWorklistNudge !== undefined
       && entries.length > 0
@@ -503,13 +532,17 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
           ...extraStops === undefined ? {} : { extraStops },
         }
         : undefined
-      let { output, result, prompt, promptTokens: answerPromptTokens, tokenLogprobs } = await generate(staged, 'answer', attempt === 0 ? 'answer' : 'answer re-ask', opener, genOpts)
+      let { output, result, loopCutoff, prompt, promptTokens: answerPromptTokens, tokenLogprobs } = await generate(staged, 'answer', attempt === 0 ? 'answer' : 'answer re-ask', opener, genOpts)
       let answerLogprobs = tokenLogprobs
       const closedThink = extractThinkInner(output)
       if (closedThink !== '') priorThink = closedThink
       lastOutput = opener ? `${opener}${output}` : output
       outputs.push(lastOutput)
       let action = parseAction(lastOutput, result.finish, parseOptions)
+      if (loopCutoff) {
+        traced('answer', prompt, output, result, action, 'loop-cutoff', [], undefined, answerPromptTokens, answerLogprobs)
+        return interrupted()
+      }
       const truncatedPlanningAtToolStop = action.type === 'final' && hasPlanningMarker(cleanFinalText(action.text))
       if (
         attempt === 2
@@ -570,11 +603,15 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   let blockedRetries = 0
   for (let attempt = 0; attempt < config.protocolRetries + 4; attempt++) {
     const label = attempt === 0 ? 'decide' : 're-ask'
-    const { output, result, prompt, promptTokens: decisionPromptTokens, tokenLogprobs: decisionLogprobs } = await generate([...base, ...extra], 'decision', label)
+    const { output, result, loopCutoff, prompt, promptTokens: decisionPromptTokens, tokenLogprobs: decisionLogprobs } = await generate([...base, ...extra], 'decision', label)
     decisionOutputs.push(output)
     if (result.finish === 'cancelled') throw new DOMException('aborted', 'AbortError')
     const action = parseAction(output, result.finish, parseOptions)
     const note = (outcome: string, gateRepairs?: readonly string[]) => traced('decision', prompt, output, result, action, outcome, gateRepairs, undefined, decisionPromptTokens, decisionLogprobs)
+    if (loopCutoff) {
+      note('loop-cutoff')
+      return interrupted()
+    }
     switch (action.type) {
       case 'final': {
         const text = cleanFinalText(action.text)

@@ -262,7 +262,7 @@ export class RwkvAdapter extends LlmAdapter {
       return decideStep({
         history,
         tools: catalog,
-        config: harness,
+        config: { ...harness, loopGuard: this.settings.loopGuard },
         generator: this.client(config),
         ...systemHead ? { systemHead } : {},
         ...options.signal ? { signal: options.signal } : {},
