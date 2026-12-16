@@ -5,7 +5,7 @@
 import { countTokens } from '../tokenizer.ts'
 import { FOLDED_OUTPUT_MARKER } from './defaults.ts'
 import type { HistoryItem } from './policy.ts'
-import { collapseBlock, recordToolCall, toolResponse } from './prompt.ts'
+import { collapseBlock, formatHistoryThink, recordToolCall, toolResponse } from './prompt.ts'
 import { isNotedTodoUpdateCall, isWorklistTool } from './todo-state.ts'
 
 export { FOLDED_OUTPUT_MARKER }
@@ -27,16 +27,20 @@ export interface CallPair {
 }
 
 /** Rendering of one HistoryItem as prompt bytes, for exact RWKV token counting. */
-export function historyItemPromptBytes(item: HistoryItem, historyEmptyThink = false): string {
+export function historyItemPromptBytes(
+  item: HistoryItem,
+  historyEmptyThink = false,
+  historyThinkMaxTokens?: number,
+): string {
   switch (item.kind) {
     case 'call': {
       const action = recordToolCall(item.name, item.args)
-      const think = historyEmptyThink ? '' : collapseBlock(item.reasoning ?? '')
+      const think = historyEmptyThink ? '' : formatHistoryThink(item.reasoning ?? '', historyThinkMaxTokens)
       return `Assistant: <think>${think}</think>${action}\n\n`
     }
     case 'assistant': {
       const action = collapseBlock(item.text)
-      const think = historyEmptyThink ? '' : collapseBlock(item.reasoning ?? '')
+      const think = historyEmptyThink ? '' : formatHistoryThink(item.reasoning ?? '', historyThinkMaxTokens)
       return `Assistant: <think>${think}</think>${action}\n\n`
     }
     case 'result':
@@ -46,9 +50,13 @@ export function historyItemPromptBytes(item: HistoryItem, historyEmptyThink = fa
   }
 }
 
-export function itemsTokens(items: readonly HistoryItem[], historyEmptyThink = false): number {
+export function itemsTokens(
+  items: readonly HistoryItem[],
+  historyEmptyThink = false,
+  historyThinkMaxTokens?: number,
+): number {
   let total = 0
-  for (const item of items) total += countTokens(historyItemPromptBytes(item, historyEmptyThink))
+  for (const item of items) total += countTokens(historyItemPromptBytes(item, historyEmptyThink, historyThinkMaxTokens))
   return total
 }
 
@@ -133,7 +141,12 @@ function compactPriorResult(item: Extract<HistoryItem, { kind: 'result' }>): His
  *   workspace call/result pair (plus a 1-line-per-step ledger of earlier pairs)
  *   so subsequent turns retain concrete workspace context and tool-calling shape.
  */
-export function foldCompletedTurn(history: readonly HistoryItem[], from: number, to: number): HistoryItem[] {
+export function foldCompletedTurn(
+  history: readonly HistoryItem[],
+  from: number,
+  to: number,
+  options?: { readonly keepReasoning?: boolean },
+): HistoryItem[] {
   const pairs = collectPairs(history, from, to)
   const lastWorklist = [...pairs].reverse().find(pair => pair.ok && isWorklistTool(pair.name))
   const fallbackPair = lastWorklist === undefined
@@ -169,7 +182,7 @@ export function foldCompletedTurn(history: readonly HistoryItem[], from: number,
     if (hasFinal && fallbackPair !== undefined && index === fallbackPair.resultIndex && item.kind === 'result') {
       out.push(compactPriorResult(item))
     } else if ((item.kind === 'call' || item.kind === 'assistant') && item.reasoning) {
-      out.push({ ...item, reasoning: undefined })
+      out.push(options?.keepReasoning === true && item.kind === 'assistant' ? item : { ...item, reasoning: undefined })
     } else {
       out.push(item)
     }
@@ -344,6 +357,7 @@ export function foldCompletedTurnCompact(
   from: number,
   to: number,
   cwd?: string,
+  options?: { readonly keepReasoning?: boolean },
 ): HistoryItem[] {
   const pairs = collectPairs(history, from, to)
   const modifiedFiles = collectModifiedFiles(pairs, history, cwd)
@@ -355,7 +369,7 @@ export function foldCompletedTurnCompact(
     if (item.kind === 'user' || isRuntimeContextNote(item)) {
       headItems.push(item)
     } else if (item.kind === 'assistant') {
-      assistantItems.push(item.reasoning ? { ...item, reasoning: undefined } : item)
+      assistantItems.push(options?.keepReasoning === true || !item.reasoning ? item : { ...item, reasoning: undefined })
     }
   }
   const out: HistoryItem[] = [...headItems]

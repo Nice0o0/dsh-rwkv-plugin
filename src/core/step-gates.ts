@@ -85,6 +85,7 @@ export class ThinkSplitter {
   private buffer = ''
   private started = false
   private thinkDone = false
+  private adaptivePending = false
   private pendingLeadingGt = false
   private textBuffer = ''
   private textStarted = false
@@ -97,14 +98,38 @@ export class ThinkSplitter {
     emitText?: (text: string) => void,
     startInText = false,
     dropLeadingGt = false,
+    adaptiveThink = false,
   ) {
     this.emitReasoning = emitReasoning
     this.emitText = emitText
-    this.thinkDone = startInText
-    this.pendingLeadingGt = startInText && dropLeadingGt
+    this.adaptivePending = adaptiveThink
+    this.thinkDone = !adaptiveThink && startInText
+    this.pendingLeadingGt = !adaptiveThink && startInText && dropLeadingGt
   }
 
   feed(delta: string): void {
+    if (this.adaptivePending) {
+      if (delta === '') return
+      this.buffer += delta
+      const trimmed = this.buffer.trimStart()
+      if (trimmed === '') return
+      if (trimmed.startsWith('<think>')) {
+        const rest = trimmed.slice('<think>'.length)
+        this.buffer = ''
+        this.adaptivePending = false
+        this.thinkDone = false
+        this.started = true
+        if (rest !== '') this.feed(rest)
+        return
+      }
+      if ('<think>'.startsWith(trimmed)) return
+      const pending = this.buffer
+      this.buffer = ''
+      this.adaptivePending = false
+      this.thinkDone = true
+      this.feedText(pending)
+      return
+    }
     if (!this.thinkDone) {
       this.buffer += delta
       if (!this.started) {

@@ -1,6 +1,7 @@
 // Model list cards and inline model editor for `RwkvSettings.tsx`.
 
 import { useEffect, useState } from 'react'
+import type { ThinkingMode } from '../core/prompt.ts'
 import { AdapterPicker } from './AdapterPicker.tsx'
 import { ComboInput, EditorActions, Field, HeadersInput, NumberInput, SelectInput, TextInput } from './fields.tsx'
 import { Segment } from './Segment.tsx'
@@ -20,7 +21,7 @@ export interface ModelDraft {
   adapterId?: string
   /** Legacy form of adapterId, rewritten on save. */
   adapter?: { id?: string }
-  thinking?: 'off' | 'empty' | 'full'
+  thinking?: ThinkingMode
   historyEmptyThink?: boolean
 }
 
@@ -153,11 +154,11 @@ export function ModelEditor(props: {
             <Field label="思考">
               <SelectInput
                 value={draft.thinking ?? ''} disabled={disabled}
-                options={[['', '跟随运行参数'], ['full', '开启'], ['empty', '假思考（0 思考）'], ['off', '关闭']] as const}
-                onChange={value => set('thinking', value || undefined)}
+                options={[['', '跟随运行参数'], ['full', '开启'], ['auto', '自适应（auto）'], ['empty', '假思考（0 思考）'], ['off', '关闭']] as const}
+                onChange={value => set('thinking', (value || undefined) as ThinkingMode | undefined)}
               />
             </Field>
-            {draft.thinking !== 'off' ? (
+            {draft.thinking !== 'off' && draft.thinking !== 'empty' ? (
               <Field label="历史步骤思考">
                 <SelectInput
                   value={draft.historyEmptyThink === undefined ? '' : draft.historyEmptyThink ? 'on' : 'off'} disabled={disabled}
@@ -208,7 +209,17 @@ export function ModelCard(props: {
           {model.model}
           {stateId ? ` · state ${stateId}` : ''}
           {adapterId ? ` · adapter ${adapterId}` : ''}
-          {model.thinking === 'off' ? ' · 思考关' : model.thinking === 'empty' ? ' · 假思考（0 思考）' : model.historyEmptyThink === true ? ' · 历史空思考' : model.historyEmptyThink === false ? ' · 完整思考' : ''}
+          {model.thinking === 'off'
+            ? ' · 思考关'
+            : model.thinking === 'empty'
+              ? ' · 假思考（0 思考）'
+              : model.thinking === 'auto'
+                ? ' · 自适应思考'
+                : model.historyEmptyThink === true
+                  ? ' · 历史空思考'
+                  : model.historyEmptyThink === false
+                    ? ' · 完整思考'
+                    : ''}
         </span>
         <span className="rwkv-actions">
           {props.editing ? null : confirming ? (

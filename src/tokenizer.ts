@@ -35,10 +35,69 @@ function load(): WorldTokenizer {
   return new module.WorldTokenizer()
 }
 
+/** Exact RWKV World token ids for `text`. */
+export function encodeTokens(text: string): Uint16Array {
+  cached ??= load()
+  return cached.encode(text)
+}
+
+/** Decode RWKV World token ids back to UTF-8 text. */
+export function decodeTokens(ids: Uint16Array): string {
+  cached ??= load()
+  return cached.decode(ids)
+}
+
 /** Exact number of RWKV World tokens `text` encodes to. */
 export function countTokens(text: string): number {
-  cached ??= load()
-  return cached.encode(text).length
+  return encodeTokens(text).length
+}
+
+/**
+ * Deterministically truncate `text` to at most `maxTokens` RWKV World tokens
+ * keeping ~60% head and ~40% tail joined by `separator`.
+ *
+ * Cuts only on valid RWKV token boundaries and backs off up to 3 tokens at the
+ * cut edge if a multi-byte UTF-8 sequence was split across byte-level tokens
+ * (avoiding U+FFFD replacement characters and mid-word subword corruption).
+ */
+export function truncateTokensHeadTail(text: string, maxTokens: number, separator = ' ... '): string {
+  if (maxTokens <= 0) return text
+  const ids = encodeTokens(text)
+  if (ids.length <= maxTokens) return text
+
+  const decodeHead = (len: number): string => {
+    let n = len
+    while (n > 0) {
+      const s = decodeTokens(ids.subarray(0, n))
+      if (!s.endsWith('\uFFFD')) return s
+      n--
+    }
+    return ''
+  }
+
+  const decodeTail = (len: number): string => {
+    let n = len
+    while (n > 0) {
+      const s = decodeTokens(ids.subarray(ids.length - n))
+      if (!s.startsWith('\uFFFD')) return s
+      n--
+    }
+    return ''
+  }
+
+  const sepTokens = encodeTokens(separator).length
+  const keep = maxTokens - sepTokens
+  if (keep <= 1) {
+    return decodeHead(maxTokens).trimEnd()
+  }
+  const headLen = Math.max(1, Math.floor(keep * 0.6))
+  const tailLen = Math.max(1, keep - headLen)
+  const head = decodeHead(headLen).trimEnd()
+  const tail = decodeTail(tailLen).trimStart()
+  if (head === '' && tail === '') return ''
+  if (head === '') return tail
+  if (tail === '') return head
+  return `${head}${separator}${tail}`
 }
 
 /** Vocabulary size of the vendored tokenizer (65,530 = rwkv_vocab_v20230424). */

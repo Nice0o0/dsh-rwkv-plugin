@@ -12,6 +12,7 @@ import {
   DEFAULT_PROTOCOL_RETRIES,
   type SamplingDefaults,
 } from '../core/defaults.ts'
+import type { ThinkingMode } from '../core/prompt.ts'
 import { DEVELOPER_DEFAULTS, DeveloperCard, type DeveloperSettings } from './DeveloperPanel.tsx'
 import { Check, EditorActions, Field, NumberInput, same, TextInput } from './fields.tsx'
 import { BLANK_MODEL, cleanModel, ModelCard, ModelEditor, type ModelDraft } from './ModelCard.tsx'
@@ -34,8 +35,10 @@ export interface ConfigFormLike {
 }
 
 interface RunSettings {
-  thinking: 'off' | 'empty' | 'full'
+  thinking: ThinkingMode
   historyEmptyThink: boolean
+  keepCompletedTurnReasoning: boolean
+  historyThinkMaxTokens: number
   maxSteps: number
   maxConsecutiveFailures: number
   protocolRetries: number
@@ -52,6 +55,8 @@ type RwkvConfig = RunSettings & DeveloperSettings & { models: ModelDraft[] }
 const RUN_DEFAULTS: RunSettings = {
   thinking: 'full',
   historyEmptyThink: true,
+  keepCompletedTurnReasoning: false,
+  historyThinkMaxTokens: 0,
   maxSteps: DEFAULT_MAX_STEPS,
   maxConsecutiveFailures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
   protocolRetries: DEFAULT_PROTOCOL_RETRIES,
@@ -72,12 +77,20 @@ function normalize(value: unknown): RwkvConfig {
 
 function runSummary(run: RunSettings): string {
   const sampling = same(run.sampling, AGENT_FAST_SAMPLING) ? '推荐采样' : `T ${run.sampling.temperature} · top_p ${run.sampling.topP}`
-  const think = run.thinking === 'off' ? '思考关' : run.thinking === 'empty' ? '假思考（0 思考）' : run.historyEmptyThink ? '思考开（历史空思考）' : '思考开（完整思考）'
+  const think = run.thinking === 'off'
+    ? '思考关'
+    : run.thinking === 'empty'
+      ? '假思考（0 思考）'
+      : run.thinking === 'auto'
+        ? (run.historyEmptyThink ? '自适应（历史空思考）' : '自适应思考')
+        : run.historyEmptyThink
+          ? '思考开（历史空思考）'
+          : '思考开（完整思考）'
   return `${think} · 每轮 ${run.maxSteps} 步 · ${sampling}`
 }
 
-type ThinkChoice = 'empty' | 'full' | 'none' | 'off'
-type NumericRunField = 'maxSteps' | 'maxConsecutiveFailures' | 'protocolRetries' | 'decisionMaxTokens' | 'answerMaxTokens'
+type ThinkChoice = 'empty' | 'full' | 'auto' | 'none' | 'off'
+type NumericRunField = 'maxSteps' | 'maxConsecutiveFailures' | 'protocolRetries' | 'decisionMaxTokens' | 'answerMaxTokens' | 'historyThinkMaxTokens'
 
 const isRunDefault = (run: RunSettings) => RUN_FIELDS.every(field => same(run[field], RUN_DEFAULTS[field]))
 
@@ -102,7 +115,15 @@ function RunEditor(props: { initial: RunSettings; disabled: boolean; onCancel: (
     setBusy(false)
     if (!ok) setFailure('Host 没有接受这份配置，草稿已保留')
   }
-  const thinkChoice: ThinkChoice = draft.thinking === 'off' ? 'off' : draft.thinking === 'empty' ? 'none' : draft.historyEmptyThink ? 'empty' : 'full'
+  const thinkChoice: ThinkChoice = draft.thinking === 'off'
+    ? 'off'
+    : draft.thinking === 'empty'
+      ? 'none'
+      : draft.thinking === 'auto'
+        ? 'auto'
+        : draft.historyEmptyThink
+          ? 'empty'
+          : 'full'
   return (
     <div className="rwkv-editor">
       <div className="rwkv-field">
@@ -115,11 +136,34 @@ function RunEditor(props: { initial: RunSettings; disabled: boolean; onCancel: (
         </div>
         <Segment
           value={thinkChoice} disabled={disabled}
-          options={[['empty', '开 · 历史空思考'], ['full', '开 · 完整思考'], ['none', '假思考（0 思考）'], ['off', '关闭']] as const}
-          onChange={value => update(value === 'off' ? { thinking: 'off' } : value === 'none' ? { thinking: 'empty', historyEmptyThink: true } : { thinking: 'full', historyEmptyThink: value === 'empty' })}
+          options={[['empty', '开 · 历史空思考'], ['full', '开 · 完整思考'], ['auto', '自适应（auto）'], ['none', '假思考（0 思考）'], ['off', '关闭']] as const}
+          onChange={value => update(
+            value === 'off'
+              ? { thinking: 'off' }
+              : value === 'none'
+                ? { thinking: 'empty', historyEmptyThink: true }
+                : value === 'auto'
+                  ? { thinking: 'auto', historyEmptyThink: false }
+                  : { thinking: 'full', historyEmptyThink: value === 'empty' },
+          )}
         />
-        <p className="rwkv-hint">推荐「开 · 历史空思考」：只保留当前步思考，避免长上下文复读。</p>
+        <p className="rwkv-hint">老微调权重请保持「开 · 历史空思考」；裸模或完整思考配方可选「开 · 完整思考」或「自适应（auto）」。</p>
       </div>
+      {(draft.thinking === 'full' || draft.thinking === 'auto') && !draft.historyEmptyThink ? (
+        <div className="rwkv-grid">
+          <Field label="历史思考截断上限 (token)" hint="0 = 不截断；建议 128–160（按 RWKV token 边界 60/40 头尾截断，保前缀缓存）">
+            {num('historyThinkMaxTokens')}
+          </Field>
+          <div className="rwkv-checks" style={{ alignSelf: 'end' }}>
+            <Check
+              label="跨轮保留上一轮终答思考（防 Turn 2+ 空思考传染）"
+              checked={draft.keepCompletedTurnReasoning}
+              disabled={disabled}
+              onChange={value => update({ keepCompletedTurnReasoning: value })}
+            />
+          </div>
+        </div>
+      ) : null}
       <div className="rwkv-grid3">
         <Field label="每轮最多工具步数">{num('maxSteps')}</Field>
         <Field label="同一工具连续失败上限">{num('maxConsecutiveFailures')}</Field>

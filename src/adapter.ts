@@ -15,7 +15,7 @@ import { LightningClient } from './backend/lightning.ts'
 import { decideStep, type GenerationTrace, type HarnessConfig } from './core/agent.ts'
 import type { EditMode } from './core/defaults.ts'
 import { dshSystemSections } from './core/dsh-prompt.ts'
-import { currentDateLine } from './core/prompt.ts'
+import { currentDateLine, type ThinkingMode } from './core/prompt.ts'
 import type { RelayOptions } from './core/relay.ts'
 import { buildCatalog, type ToolMode, type ToolNames, type ToolOverride } from './core/tools.ts'
 import type { WorklistOptions } from './core/worklist.ts'
@@ -55,8 +55,8 @@ export interface ModelConfig {
   readonly adapterId?: string
   /** Legacy (pre-94b3734) form of adapterId; only its id is read. */
   readonly adapter?: { readonly id?: string }
-  /** Per-model harness overrides (e.g. thinking: off or empty for non-thinking runs). */
-  readonly thinking?: 'off' | 'empty' | 'full'
+  /** Per-model harness overrides (e.g. thinking: auto, off, or empty). */
+  readonly thinking?: ThinkingMode
   /** agent-wire-think-v2.0 history for think-sft checkpoints. */
   readonly historyEmptyThink?: boolean
 }
@@ -214,6 +214,7 @@ export class RwkvAdapter extends LlmAdapter {
       wake?.()
     }
     let reasoningOpen = false
+    let reasoningEmitted = false
     let reasoning = ''
     let textOpen = false
     let textIndex = 0
@@ -224,6 +225,7 @@ export class RwkvAdapter extends LlmAdapter {
       if (!reasoningOpen) return
       push({ type: 'block-end', index: 0, block: { type: 'reasoning', text: reasoning } })
       reasoningOpen = false
+      reasoningEmitted = true
       nextIndex = Math.max(nextIndex, 1)
     }
     const reasoningDelta = (text: string) => {
@@ -275,7 +277,7 @@ export class RwkvAdapter extends LlmAdapter {
           },
         },
         hooks: {
-          ...harness.thinking === 'full' ? { reasoning: reasoningDelta } : {},
+          ...harness.thinking === 'full' || harness.thinking === 'auto' ? { reasoning: reasoningDelta } : {},
           text: textDelta,
           attempt: label => {
             if (attempts++ > 0 && reasoningOpen) reasoningDelta(`\n\n[harness: ${label}]\n\n`)
@@ -324,7 +326,14 @@ export class RwkvAdapter extends LlmAdapter {
     if (reasoningOpen) {
       yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: reasoning } }
       reasoningOpen = false
+      reasoningEmitted = true
       nextIndex = Math.max(nextIndex, 1)
+    } else if (!reasoningEmitted && step.reasoning && !textOpen) {
+      const rIdx = nextIndex++
+      yield { type: 'block-start', index: rIdx, blockType: 'reasoning' }
+      yield { type: 'reasoning-delta', index: rIdx, text: step.reasoning }
+      yield { type: 'block-end', index: rIdx, block: { type: 'reasoning', text: step.reasoning } }
+      reasoningEmitted = true
     }
     const { decision } = step
     const repairs = decision.type === 'tool' ? [...decision.repairs] : []

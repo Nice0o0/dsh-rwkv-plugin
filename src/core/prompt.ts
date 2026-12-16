@@ -3,9 +3,10 @@
 // internal/inference/prompt.go). RWKV is byte-sensitive: keep every string here
 // identical to the Go harness unless an A/B says otherwise.
 
+import { truncateTokensHeadTail } from '../tokenizer.ts'
 import { EXIT_TOOL_ENTRY, TODO_PLAN_TOOL, toolAccessDescription, type WireTool } from './tools.ts'
 
-export type ThinkingMode = 'off' | 'empty' | 'full'
+export type ThinkingMode = 'off' | 'empty' | 'full' | 'auto'
 
 export interface Entry {
   readonly role: 'system' | 'user' | 'assistant'
@@ -61,9 +62,13 @@ function toolChoiceGuidance(tools: readonly WireTool[]): string {
 }
 
 function thinkingControl(mode: ThinkingMode): string {
-  return mode === 'off'
-    ? 'Never mix commentary with a tool call. Do not emit <think>, Markdown fences around tool JSON, or role labels.'
-    : 'Never mix commentary with a tool call. Close your thinking with </think>, then output exactly one action. Do not use Markdown fences around tool JSON or emit role labels.'
+  if (mode === 'off') {
+    return 'Never mix commentary with a tool call. Do not emit <think>, Markdown fences around tool JSON, or role labels.'
+  }
+  if (mode === 'auto') {
+    return 'Never mix commentary with a tool call. If you think inside <think>...</think>, close it with </think> before outputting one action. Do not use Markdown fences around tool JSON or emit role labels.'
+  }
+  return 'Never mix commentary with a tool call. Close your thinking with </think>, then output exactly one action. Do not use Markdown fences around tool JSON or emit role labels.'
 }
 
 /**
@@ -142,6 +147,19 @@ export function collapseBlock(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(BLANK_LINES, '\n').replace(TRAILING_SPACE, '\n').trim()
 }
 
+/**
+ * Format one past assistant step's reasoning for history rendering.
+ * When `maxTokens > 0`, trims overlong reasoning deterministically on exact
+ * RWKV World token boundaries (60% head + 40% tail) so every past step keeps a
+ * fixed, append-only representation without breaking RWKV prefix caching or
+ * splitting words across subword/UTF-8 boundaries.
+ */
+export function formatHistoryThink(raw: string, maxTokens?: number): string {
+  const text = collapseBlock(raw)
+  if (maxTokens === undefined || maxTokens <= 0) return text
+  return truncateTokensHeadTail(text, maxTokens)
+}
+
 export const THINK_OPENING_FULL = '<think'
 export const THINK_CLOSED = '<think></think>'
 export const THINK_CLOSED_WITHHELD = '<think></think'
@@ -154,7 +172,9 @@ export interface RenderOptions {
    * Undefined: legacy `agent-wire-think-v1.0` (no think tags on past assistant steps).
    */
   readonly historyEmptyThink?: boolean
-  /** Text placed after "Assistant:" (thinking off) to steer the generation. */
+  /** Optional deterministic RWKV token cap for past-step reasoning when `historyEmptyThink === false` (0/undefined = unlimited). */
+  readonly historyThinkMaxTokens?: number
+  /** Text placed after "Assistant:" (thinking off/auto) to steer the generation. */
   readonly prefill?: string
   /** Raw text placed verbatim right after "Assistant:" (caller supplies any <think>...</think> framing). */
   readonly rawAssistantPrefix?: string
@@ -176,7 +196,7 @@ export function renderPrompt(entries: readonly Entry[], options: RenderOptions):
       if (options.historyEmptyThink === true) {
         content = THINK_CLOSED + content
       } else if (options.historyEmptyThink === false) {
-        content = `<think>${collapseBlock(entry.reasoning ?? '')}</think>${content}`
+        content = `<think>${formatHistoryThink(entry.reasoning ?? '', options.historyThinkMaxTokens)}</think>${content}`
       }
     }
     prompt += `${LABELS[entry.role]}: ${content}\n\n`
@@ -185,7 +205,7 @@ export function renderPrompt(entries: readonly Entry[], options: RenderOptions):
   if (options.rawAssistantPrefix !== undefined) {
     prompt += options.rawAssistantPrefix
   } else if (options.prefill) {
-    prompt += options.thinking === 'off' ? ` ${options.prefill}` : ` ${THINK_CLOSED}${options.prefill}`
+    prompt += (options.thinking === 'off' || options.thinking === 'auto') ? ` ${options.prefill}` : ` ${THINK_CLOSED}${options.prefill}`
   } else if (options.thinking === 'full') {
     prompt += ` ${THINK_OPENING_FULL}`
   } else if (options.thinking === 'empty') {

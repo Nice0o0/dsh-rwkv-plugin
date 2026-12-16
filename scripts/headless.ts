@@ -3,7 +3,7 @@
 // rwkv-agent-eval Harbor backend); stdout is DSH's `--json` event stream.
 //
 //   node scripts/headless.ts --backend irwkv --base-url http://host:8000 \
-//     --model rwkv7-g1l-7.2b [--home DIR] [--max-steps 12] [--thinking full|empty|off] \
+//     --model rwkv7-g1l-7.2b [--home DIR] [--max-steps 12] [--thinking full|auto|empty|off] \
 //     [--state ID] [--adapter ID] [--no-empty-think] [--installed] [--trace-dir DIR] [--session-id ID] [--model-id ID] [--extra-patch FILE]
 //     [--current-date [--time-zone ZONE]] [--native-edit] "task text"   (or `-` / stdin)
 //
@@ -127,7 +127,14 @@ const modelRows = [
   `  model: ${json(values.model)}`,
   `  contextWindow: ${Number(values['context-window'])}`,
 ]
-modelRows.push(`  historyEmptyThink: ${values['empty-think']}`)
+const extraPluginConfig = values['plugin-config'] ? JSON.parse(values['plugin-config']) as Record<string, unknown> : {}
+const explicitEmptyThink = process.argv.includes('--empty-think') || process.argv.includes('--no-empty-think')
+const resolvedEmptyThink = explicitEmptyThink
+  ? values['empty-think']
+  : typeof extraPluginConfig.historyEmptyThink === 'boolean'
+    ? extraPluginConfig.historyEmptyThink
+    : values['empty-think']
+modelRows.push(`  historyEmptyThink: ${resolvedEmptyThink}`)
 if (values.state) modelRows.push(`  stateId: ${json(values.state)}`)
 if (values.adapter) modelRows.push(`  adapterId: ${json(values.adapter)}`)
 // Installed: patch the row the plugin's own bundle layer inserted (same id,
@@ -136,7 +143,6 @@ const pluginRows = values.installed
   ? ['- id: rwkv-llm', '  config:']
   : ['- insert:', '    - id: rwkv-llm', `      name: ${json(pathToFileURL(entry).href)}`, '      config:']
 const indent = values.installed ? '    ' : '        '
-const extraPluginConfig = values['plugin-config'] ? JSON.parse(values['plugin-config']) as Record<string, unknown> : {}
 // Validate a sampling override here, before DSH starts, so a bad eval/collection
 // JSON fails with a readable message instead of a failed run or silent defaults.
 let resolvedSampling
@@ -166,8 +172,8 @@ if (recordTokenLogprobs) {
 const resolvedThinking = values.thinking
   ?? (typeof extraPluginConfig.thinking === 'string' ? extraPluginConfig.thinking : undefined)
   ?? 'full'
-if (resolvedThinking !== 'full' && resolvedThinking !== 'empty' && resolvedThinking !== 'off') {
-  throw new Error(`--thinking must be full, empty, or off (got ${String(resolvedThinking)})`)
+if (resolvedThinking !== 'full' && resolvedThinking !== 'auto' && resolvedThinking !== 'empty' && resolvedThinking !== 'off') {
+  throw new Error(`--thinking must be full, auto, empty, or off (got ${String(resolvedThinking)})`)
 }
 const resolvedEditMode = values['edit-mode']
   ?? (typeof extraPluginConfig.editMode === 'string' ? extraPluginConfig.editMode : undefined)
