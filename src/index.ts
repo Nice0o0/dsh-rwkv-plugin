@@ -30,6 +30,7 @@ import {
   type ThinkingMode,
 } from './core/thinking.ts'
 import type { ToolMode, ToolNames } from './core/tools.ts'
+import { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
 import { setFoldedUnreadPaths } from './edit-modes/folded-read-guard.ts'
 import { installEditModeHooks } from './edit-modes/index.ts'
 import { applyResultBudget } from './result-budget.ts'
@@ -71,6 +72,7 @@ export interface Settings {
   loopGuard: boolean
   compressRequest: boolean
   outputRepairs: boolean
+  editMissGuard: boolean
   guards: boolean
   duplicateGateMode: 'epoch' | 'bounded' | 'adjacent' | 'off'
   postToolReminderMode: PostToolReminderMode
@@ -177,6 +179,8 @@ export const Config = z.object({
     .description('Compress rwkv_lightning /v1/batch/completions JSON bodies >= 4 KB with gzip (level 1); requires a gateway or backend supporting gzip request decompression.').volatile(),
   outputRepairs: z.boolean().default(DEFAULT_HARNESS.outputRepairs)
     .description('Fix near-miss output: parser repairs, tool name / argument aliases, scalar coercion, DSH value repairs, path repair. Off: exact protocol form only, arguments reach DSH as written.').volatile(),
+  editMissGuard: z.boolean().default(false)
+    .description('Re-ask once for an unchanged failed old_string in tolerant mode. Requires guards and output repairs.').volatile(),
   guards: z.boolean().default(DEFAULT_HARNESS.guards)
     .description('Harness interventions: format re-asks, duplicate / failure gates, over-budget think close, answer-stage re-asks and fallbacks. Off: the model\'s output stands.').volatile(),
   duplicateGateMode: z.union(['epoch', 'bounded', 'adjacent', 'off']).default('bounded')
@@ -302,11 +306,15 @@ export function apply(ctx: Context, config: Config): void {
     + ` presencePenalty=${sampling.presencePenalty} frequencyPenalty=${sampling.frequencyPenalty} penaltyDecay=${sampling.penaltyDecay}`
     + `${config.recordTokenLogprobs.get() ? ' recordTokenLogprobs=on' : ''}`,
   )
-  const adapter = new RwkvAdapter(() => settingsOf(config, ctx))
+  const misses = new EditMissGuard(() => ctx.get('fs'))
+  const missGuard = () => config.editMissGuard.get() && config.guards.get() && config.outputRepairs.get()
+    && config.editMode.get() === 'tolerant' && config.duplicateGateMode.get() !== 'off' ? misses : undefined
+  const adapter = new RwkvAdapter(() => ({ ...settingsOf(config, ctx), missGuard: missGuard() }))
   ctx.llm.registerAdapter(config.providers, adapter)
   ;(ctx as unknown as { provide: (service: string, value: unknown) => void }).provide(
     'rwkvSessionCleanup',
     async (sessionId: string): Promise<void> => {
+      misses.clear(sessionId)
       setFoldedUnreadPaths(sessionId, [])
       await flushAndEvictSessionTrace(sessionId)
     },
@@ -319,6 +327,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   // Edit-mode host hooks (`tolerant` / `literal` + live `editMode` sync).
   installEditModeHooks(ctx, {
+    missGuard,
     providers: () => config.providers,
     editMode: () => config.editMode.get(),
     outputRepairs: () => config.outputRepairs.get(),

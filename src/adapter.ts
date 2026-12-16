@@ -23,6 +23,7 @@ import type { WorklistOptions } from './core/worklist.ts'
 import { setFoldedUnreadPaths } from './folded-read-guard.ts'
 import { historyFromMessages, systemText } from './history.ts'
 import { liveWire } from './live-wire.ts'
+import type { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
 import { repairToolPaths, runtimeCwd } from './paths.ts'
 import { RelayCardStore } from './relay-store.ts'
 import { buildExcludedTools } from './session-setup.ts'
@@ -63,6 +64,7 @@ export interface ModelConfig {
 }
 
 export interface AdapterSettings {
+  readonly missGuard?: EditMissGuard
   readonly models: readonly ModelConfig[]
   readonly harness: HarnessConfig
   readonly toolMode: ToolMode
@@ -252,6 +254,7 @@ export class RwkvAdapter extends LlmAdapter {
     }
     const sessionId = options.sessionId === undefined ? undefined : String(options.sessionId)
     const cwd = runtimeCwd(history)
+    const missGuard = this.settings.missGuard
     const location = this.settings.traces
     const writeLine = (fields: Record<string, unknown>) => {
       const record = { at: new Date().toISOString(), model: config.id, purpose: options.purpose, ...fields } as TraceRecord
@@ -278,6 +281,9 @@ export class RwkvAdapter extends LlmAdapter {
           },
         },
         hooks: {
+          ...sessionId && missGuard ? {
+            unchangedEditMiss: args => missGuard.unchanged(sessionId, repairToolPaths('edit', args, cwd), cwd, options.signal),
+          } : {},
           ...THINKING_SPEC[harness.thinking].emitsReasoning ? { reasoning: reasoningDelta } : {},
           text: textDelta,
           attempt: () => {

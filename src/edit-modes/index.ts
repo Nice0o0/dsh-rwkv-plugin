@@ -5,9 +5,10 @@
 import type { EditMode } from '../core/defaults.ts'
 import { usesTolerantEditHook } from '../core/edit-modes/index.ts'
 import { applyLiteralEditMode } from './literal.ts'
-import { applyTolerantEdit } from './tolerant.ts'
+import { applyTolerantEdit, type TolerantEditOptions } from './tolerant.ts'
 
 export interface EditModeHostHooksOptions {
+  readonly missGuard?: TolerantEditOptions['missGuard']
   readonly providers: () => readonly string[]
   readonly editMode: () => EditMode
   readonly outputRepairs: () => boolean
@@ -17,6 +18,7 @@ export interface EditModeHostHooksOptions {
 export function installEditModeHooks(ctx: unknown, options: EditModeHostHooksOptions): void {
   applyLiteralEditMode()
   applyTolerantEdit(ctx, {
+    missGuard: options.missGuard,
     providers: options.providers,
     enabled: () => usesTolerantEditHook(options.editMode()),
     outputRepairs: options.outputRepairs,

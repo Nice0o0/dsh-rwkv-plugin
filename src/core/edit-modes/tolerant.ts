@@ -61,7 +61,7 @@ export type RegionResult =
 export type ResolvedTolerantEdit =
   | { readonly kind: 'exact' }
   | { readonly kind: 'repaired'; readonly oldString: string; readonly newString: string; readonly note: string }
-  | { readonly kind: 'refused'; readonly message: string }
+  | { readonly kind: 'refused'; readonly message: string; readonly unmatched?: true }
 
 export const toLF = (text: string): string => text.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
 const indentOf = (line: string): string => /^[ \t]*/.exec(line)![0]
@@ -554,5 +554,5 @@ export function resolveTolerantEdit(
   } else {
     message += ` Nothing similar was found; read ${displayPath} first to inspect its current content.`
   }
-  return { kind: 'refused', message }
+  return { kind: 'refused', message, unmatched: true }
 }

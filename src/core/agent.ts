@@ -65,6 +65,7 @@ import {
   type Decision,
   type DuplicateGateMode,
   type FinalVia,
+  type Gate,
 } from './step-gates.ts'
 import type { WireTool } from './tools.ts'
 import { worklistEntries, type ContextFoldEvent, type WorklistOptions } from './worklist.ts'
@@ -187,6 +188,7 @@ export interface RelayTrace {
 }
 
 export interface StepHooks {
+  unchangedEditMiss?(args: Record<string, unknown>): Promise<boolean>
   reasoning?(delta: string): void
   text?(delta: string): void
   attempt?(label: string): void
@@ -236,6 +238,16 @@ const CARD_FINISH_TOKENS = 384
 
 export async function decideStep(input: StepInput): Promise<StepResult> {
   const { config, tools, hooks } = input
+  const checkEdit = async (gate: Gate, retried: boolean): Promise<Gate> => {
+    if (gate.type !== 'run' || gate.tool.dshName !== 'edit' || !hooks?.unchangedEditMiss ||
+        !config.guards || !config.outputRepairs || config.duplicateGateMode === 'off' ||
+        !await hooks.unchangedEditMiss(gate.tool.toDsh(gate.args))) return gate
+    const reminder = 'The file is unchanged and this original text already failed to match. '
+      + 'Copy a different, shorter unique span exactly from the current file, without line numbers. '
+      + 'Changing only the replacement cannot fix the match.'
+    return retried ? { type: 'closeout', reminder }
+      : { type: 'duplicate-retry', receipt: [{ role: 'user', text: reminder }] }
+  }
   const thinkSpec = THINKING_SPEC[config.thinking]
   const reminder = thinkSpec.allowsThinkInReminder ? POST_TOOL_REMINDER_THINK : POST_TOOL_REMINDER
   const postToolReminderMode: PostToolReminderMode = config.postToolReminderMode ?? DEFAULT_POST_TOOL_REMINDER_MODE
@@ -606,7 +618,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       // contagion while keeping ordinary `via: 'model'` finals and tool calls strictly isolated.
       const closeoutReasoning = extracted ?? (thinkSpec.emitsReasoning ? (priorThink || lastStepReasoning) : undefined)
       if (allowTools && action.type === 'tool' && state.steps < config.maxSteps) {
-        const gated = gateToolCall(action, state, tools, config, true)
+        const gated = await checkEdit(gateToolCall(action, state, tools, config, true), true)
         if (gated.type === 'run') {
           traced('answer', prompt, output, result, action, 'run', gated.repairs, undefined, answerPromptTokens, answerLogprobs)
           return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs, 'answer_stage_tool'] }, extracted)
@@ -672,7 +684,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         if (!config.guards) return done(rawFinal(output), stepReasoning)
         return answerStage([...base, ...extra], [EMPTY_EXIT_REASK], true)
       case 'tool': {
-        const gated = gateToolCall(action, state, tools, config, duplicateRetryUsed)
+        const gated = await checkEdit(gateToolCall(action, state, tools, config, duplicateRetryUsed), duplicateRetryUsed)
         if (gated.type === 'run') {
           note('run', gated.repairs)
           return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs] }, stepReasoning)

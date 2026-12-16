@@ -4,6 +4,7 @@
 // auto-reindent + dual-anchor sliding-window guard), `folded-read-guard.ts`, and
 // `syntax-check.ts` (pre-write incremental syntax validation) on standard `edit`.
 
+import type { EditMissGuard } from './edit-miss-guard.ts'
 import { resolve } from 'node:path'
 import { sandboxPolicyFor } from '../core/edit-modes/shared.ts'
 import { resolveTolerantEdit } from '../core/edit-modes/tolerant.ts'
@@ -17,7 +18,7 @@ import {
 import { foldedUnreadErrorMessage, isFoldedUnreadPath } from './folded-read-guard.ts'
 import { introducedSyntaxError, syntaxError } from './syntax-check.ts'
 
-interface FsTargetLike { readonly displayPath: string }
+interface FsTargetLike { readonly displayPath: string; readonly targetKey?: string }
 interface FsLike {
   resolve(path: string, options: { cwd?: string; signal?: AbortSignal }): Promise<FsTargetLike>
   readText(target: FsTargetLike, signal?: AbortSignal): Promise<string>
@@ -47,6 +48,7 @@ interface ToolResultLike {
 }
 
 export interface TolerantEditOptions {
+  readonly missGuard?: () => EditMissGuard | undefined
   readonly providers: () => readonly string[]
   readonly enabled: () => boolean
   readonly outputRepairs: () => boolean
@@ -185,7 +187,10 @@ export function applyTolerantEdit(ctx: unknown, options: TolerantEditOptions): v
       ? resolveTolerantEdit(before, args.old_string, args.new_string, target.displayPath)
       : { kind: 'exact' as const }
 
-    if (resolved.kind === 'refused') return errorResult(resolved.message)
+    if (resolved.kind === 'refused') {
+      if (resolved.unmatched) options.missGuard?.()?.remember(sessionIdOfExec(exec), target, before, args.old_string)
+      return errorResult(resolved.message)
+    }
 
     const effectiveOld = resolved.kind === 'repaired' ? resolved.oldString : args.old_string
     const effectiveNew = resolved.kind === 'repaired' ? resolved.newString : args.new_string

@@ -1010,3 +1010,33 @@ test('postToolReminderMode supports current_turn (byte-identical default), failu
   assert.match(genDuplicateGate.prompts[1]!, /rejected because it repeats a successful call/)
   assert.deepEqual(dupStep.decision, { type: 'final', text: 'The file contains BUDGET-READY.', via: 'model' })
 })
+
+test('an unchanged edit miss gets one correction after reread, including mapped edit arguments', async () => {
+  const tools = buildCatalog([{ name: 'edit', description: '', parameters: {} }], { mode: 'mapped' })
+  const args = { path: 'src/router.py', old_text: 'timeout = 10', new_text: 'timeout = 60' }
+  const history: HistoryItem[] = [
+    { kind: 'user', text: 'Change the timeout.' },
+    { kind: 'call', id: 'e', name: 'edit_file', args },
+    { kind: 'result', id: 'e', name: 'edit_file', ok: false, text: 'Error: Could not find old_string in src/router.py.' },
+    { kind: 'call', id: 'r', name: 'read_file', args: { path: args.path } },
+    { kind: 'result', id: 'r', name: 'read_file', ok: true, text: '1: timeout = 30' },
+  ]
+  const emit = (old_text: string) => '>Check.</think><tool_call>' + JSON.stringify({ name: 'edit_file', arguments: { ...args, old_text } })
+  const config = { ...DEFAULT_HARNESS, thinking: 'full' as const, duplicateGateMode: 'bounded' as const }
+  const generator = new ScriptedGenerator([emit(args.old_text), emit('timeout = 30')])
+  const outcomes: string[] = []
+  const hooks = {
+    unchangedEditMiss: async (dsh: Record<string, unknown>) => dsh.old_string === args.old_text,
+    trace: (t: { outcome: string }) => { outcomes.push(t.outcome) },
+  }
+  const result = await decideStep({ history, config, tools, hooks, generator })
+  assert.deepEqual(outcomes, ['duplicate-retry', 'run'])
+  assert.match(generator.prompts[1]!, /unchanged/)
+  assert.equal(result.decision.type === 'tool' && result.decision.args.old_text, 'timeout = 30')
+  const again = new ScriptedGenerator([emit(args.old_text), emit(args.old_text), '>Stop.</think>I could not locate the original text.'])
+  const stopped = await decideStep({ history, config, tools, hooks, generator: again })
+  assert.equal(stopped.decision.type, 'final')
+  assert.equal(again.prompts.length, 3)
+  const off = await decideStep({ history, config, tools, generator: new ScriptedGenerator([emit(args.old_text)]) })
+  assert.equal(off.decision.type, 'tool')
+})
