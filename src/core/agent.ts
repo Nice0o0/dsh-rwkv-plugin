@@ -600,24 +600,28 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         action = parseAction(lastOutput, result.finish, parseOptions)
       }
       const extracted = extractStepReasoning(output)
-      const answerReasoning = extracted ?? (thinkSpec.emitsReasoning && (opener !== undefined || attempt === 2) ? (priorThink || undefined) : undefined)
+      // Forced answer-stage closeouts (`via: 'answer-stage'`) preserve the current step's
+      // earlier reasoning (`priorThink || lastStepReasoning`) when the model obeys the
+      // forced closeout prompt with an empty/omitted `<think>`, preventing Turn 2+ empty-think
+      // contagion while keeping ordinary `via: 'model'` finals and tool calls strictly isolated.
+      const closeoutReasoning = extracted ?? (thinkSpec.emitsReasoning ? (priorThink || lastStepReasoning) : undefined)
       if (allowTools && action.type === 'tool' && state.steps < config.maxSteps) {
         const gated = gateToolCall(action, state, tools, config, true)
         if (gated.type === 'run') {
           traced('answer', prompt, output, result, action, 'run', gated.repairs, undefined, answerPromptTokens, answerLogprobs)
-          return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs, 'answer_stage_tool'] }, answerReasoning)
+          return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs, 'answer_stage_tool'] }, extracted)
         }
       }
       if (action.type === 'final' && !action.text.toLowerCase().includes('<tool_call')) {
         const text = cleanFinalText(action.text)
         if (text !== '') {
           traced('answer', prompt, output, result, action, 'final', [], undefined, answerPromptTokens, answerLogprobs)
-          return done({ type: 'final', text, via: 'answer-stage' }, answerReasoning)
+          return done({ type: 'final', text, via: 'answer-stage' }, closeoutReasoning)
         }
       }
       if (action.type === 'exit' && action.answer !== '') {
         traced('answer', prompt, output, result, action, 'final', [], undefined, answerPromptTokens, answerLogprobs)
-        return done({ type: 'final', text: action.answer, via: 'answer-stage' }, answerReasoning)
+        return done({ type: 'final', text: action.answer, via: 'answer-stage' }, closeoutReasoning)
       }
       traced('answer', prompt, output, result, action, config.guards ? 're-ask' : 'raw', [], undefined, answerPromptTokens, answerLogprobs)
       if (attempt === 0) staged.push({ role: 'user', text: ANSWER_STAGE_REASK })

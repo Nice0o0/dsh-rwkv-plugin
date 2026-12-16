@@ -140,7 +140,7 @@ export const Config = z.object({
   keepCompletedTurnReasoning: z.boolean().default(DEFAULT_KEEP_COMPLETED_TURN_REASONING)
     .description('Keep final assistant reasoning on completed prior turns across auto-fold boundaries (prevents empty <think></think> contagion at Turn 2+ when historyEmptyThink is false).').volatile(),
   historyThinkMaxTokens: z.natural().default(DEFAULT_HISTORY_THINK_MAX_TOKENS)
-    .description('Deterministic RWKV World token cap (60% head + 40% tail, append-only) for past-step reasoning when historyEmptyThink is false (0 = unlimited).').volatile(),
+    .description('Deterministic RWKV World token cap (60% head + 40% tail, append-only) for past-step reasoning when historyEmptyThink is false (0 = unlimited; recommended: 144-160).').volatile(),
   maxSteps: z.natural().default(DEFAULT_HARNESS.maxSteps).description('Tool calls per user turn before the forced closeout.').volatile(),
   maxConsecutiveFailures: z.natural().default(DEFAULT_HARNESS.maxConsecutiveFailures).volatile(),
   protocolRetries: z.natural().default(DEFAULT_HARNESS.protocolRetries).volatile(),

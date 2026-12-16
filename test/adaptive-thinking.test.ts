@@ -354,3 +354,70 @@ test('R3 P1-2: thinking=auto does not inject </think> into ordinary prose that m
   )
 })
 
+test('forced answer-stage empty-think closeout preserves lastStepReasoning while ordinary finals stay isolated', async () => {
+  const autoConfig: HarnessConfig = {
+    ...DEFAULT_HARNESS,
+    thinking: 'auto',
+    historyEmptyThink: false,
+    keepCompletedTurnReasoning: true,
+    historyThinkMaxTokens: 160,
+  }
+  const priorHistory: HistoryItem[] = [
+    { kind: 'user', text: 'Read a.ts and summarize' },
+    { kind: 'call', id: 'c1', name: 'read', args: { file_path: 'a.ts' }, reasoning: 'inspect a.ts' },
+    { kind: 'result', id: 'c1', name: 'read', ok: true, text: 'export const x = 42\n' },
+  ]
+
+  // 1) Duplicate-call closeout in decideStep with reasoning -> forced answer-stage emits empty <think></think> + final -> preserves lastStepReasoning
+  const dupRead = '<think>summarizing x=42 from a.ts</think><tool_call>{"name":"read","arguments":{"file_path":"a.ts"}}</tool_call>'
+  const fromDecide = scriptedGenerator([
+    { text: dupRead, finish: 'stop' },
+    { text: dupRead, finish: 'stop' },
+    { text: '<think></think>x is 42.', finish: 'stop' },
+  ])
+  const res1 = await decideStep({
+    history: priorHistory,
+    tools: TOOLS,
+    config: autoConfig,
+    generator: fromDecide.generator,
+  })
+  assert.equal(res1.decision.type, 'final')
+  assert.equal(res1.decision.via, 'answer-stage')
+  assert.equal(res1.reasoning, 'summarizing x=42 from a.ts')
+
+  // 2) answer-stage attempt 0 thinks + emits invalid tool -> attempt 1 answers with empty <think> -> prefers fresher priorThink
+  const dupReadInit = '<think>initial decide thought</think><tool_call>{"name":"read","arguments":{"file_path":"a.ts"}}</tool_call>'
+  const fromPrior = scriptedGenerator([
+    { text: dupReadInit, finish: 'stop' },
+    { text: dupReadInit, finish: 'stop' },
+    { text: '<think>refined answer-stage thought</think><tool_call>{"name":"read","arguments":{"file_path":"a.ts"}}</tool_call>', finish: 'stop' },
+    { text: 'Final answer is 42.', finish: 'stop' },
+  ])
+  const res2 = await decideStep({
+    history: priorHistory,
+    tools: TOOLS,
+    config: autoConfig,
+    generator: fromPrior.generator,
+  })
+  assert.equal(res2.decision.type, 'final')
+  assert.equal(res2.decision.via, 'answer-stage')
+  assert.equal(res2.reasoning, 'refined answer-stage thought')
+
+  // 3) thinking='empty' never attaches reasoning on answer-stage closeout
+  const emptyDup = '><tool_call>{"name":"read","arguments":{"file_path":"a.ts"}}</tool_call>'
+  const emptyMode = scriptedGenerator([
+    { text: emptyDup, finish: 'stop' },
+    { text: emptyDup, finish: 'stop' },
+    { text: '>x is 42.', finish: 'stop' },
+  ])
+  const res3 = await decideStep({
+    history: priorHistory,
+    tools: TOOLS,
+    config: { ...autoConfig, thinking: 'empty' },
+    generator: emptyMode.generator,
+  })
+  assert.equal(res3.decision.type, 'final')
+  assert.equal(res3.decision.via, 'answer-stage')
+  assert.equal(res3.reasoning, undefined)
+})
+

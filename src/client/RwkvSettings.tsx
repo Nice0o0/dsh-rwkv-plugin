@@ -151,7 +151,7 @@ function RunEditor(props: { initial: RunSettings; disabled: boolean; onCancel: (
           ) : null}
           {!draft.historyEmptyThink ? (
             <div className="rwkv-grid">
-              <Field label="历史思考截断上限 (token)" hint="0 = 不截断；建议 128–160（按 RWKV token 边界 60/40 头尾截断，保前缀缓存）">
+              <Field label="历史思考截断上限 (token)" hint="0 = 不截断；建议 144–160（按 RWKV token 边界 60/40 头尾截断，保前缀缓存）">
                 {num('historyThinkMaxTokens')}
               </Field>
               <div className="rwkv-checks" style={{ alignSelf: 'end' }}>
