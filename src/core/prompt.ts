@@ -4,9 +4,10 @@
 // identical to the Go harness unless an A/B says otherwise.
 
 import { truncateTokensHeadTail } from '../tokenizer.ts'
+import { THINKING_SPEC, type ThinkingMode } from './thinking.ts'
 import { EXIT_TOOL_ENTRY, TODO_PLAN_TOOL, toolAccessDescription, type WireTool } from './tools.ts'
 
-export type ThinkingMode = 'off' | 'empty' | 'full' | 'auto'
+export type { ThinkingMode }
 
 export interface Entry {
   readonly role: 'system' | 'user' | 'assistant'
@@ -202,14 +203,13 @@ export function renderPrompt(entries: readonly Entry[], options: RenderOptions):
     prompt += `${LABELS[entry.role]}: ${content}\n\n`
   }
   prompt += 'Assistant:'
+  const spec = THINKING_SPEC[options.thinking]
   if (options.rawAssistantPrefix !== undefined) {
     prompt += options.rawAssistantPrefix
   } else if (options.prefill) {
-    prompt += (options.thinking === 'off' || options.thinking === 'auto') ? ` ${options.prefill}` : ` ${THINK_CLOSED}${options.prefill}`
-  } else if (options.thinking === 'full') {
-    prompt += ` ${THINK_OPENING_FULL}`
-  } else if (options.thinking === 'empty') {
-    prompt += ` ${THINK_CLOSED_WITHHELD}`
+    prompt += spec.prefillNeedsThinkTag ? ` ${THINK_CLOSED}${options.prefill}` : ` ${options.prefill}`
+  } else if (spec.withheldPrefix !== '') {
+    prompt += ` ${spec.withheldPrefix}`
   }
   return prompt
 }

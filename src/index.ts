@@ -23,7 +23,12 @@ import {
   type HistoryMode,
 } from './core/defaults.ts'
 import { maxReadLinesForEditMode } from './core/edit-modes/index.ts'
-import type { ThinkingMode } from './core/prompt.ts'
+import {
+  DEFAULT_HISTORY_THINK_MAX_TOKENS,
+  DEFAULT_KEEP_COMPLETED_TURN_REASONING,
+  THINKING_MODES,
+  type ThinkingMode,
+} from './core/thinking.ts'
 import type { ToolMode, ToolNames } from './core/tools.ts'
 import { setFoldedUnreadPaths } from './edit-modes/folded-read-guard.ts'
 import { installEditModeHooks } from './edit-modes/index.ts'
@@ -111,7 +116,7 @@ const Model = z.object({
   // Configs saved before 94b3734 carry `adapter: { id, file, serverPath }`;
   // schemastery passes unknown keys through, the adapter still reads
   // adapter.id, and the settings page rewrites it as adapterId on save.
-  thinking: z.union(['off', 'empty', 'full', 'auto']).description('Overrides the global wire for this model.'),
+  thinking: z.union([...THINKING_MODES]).description('Overrides the global wire for this model.'),
   historyEmptyThink: z.boolean().description('Overrides historyEmptyThink for this model.'),
 })
 
@@ -128,13 +133,13 @@ const DEFAULT_RECORD_TOKEN_LOGPROBS = RECORD_TOKEN_LOGPROBS_ENV === '1'
 export const Config = z.object({
   providers: z.array(z.string()).default(['rwkv']).description('Provider routes this adapter serves.'),
   models: z.array(Model).default([]).volatile(),
-  thinking: z.union(['off', 'empty', 'full', 'auto']).default(DEFAULT_HARNESS.thinking)
+  thinking: z.union([...THINKING_MODES]).default(DEFAULT_HARNESS.thinking)
     .description('full = agent-wire-think-v1.0 (prompt ends with "Assistant: <think"); auto = adaptive thinking on bare "Assistant:" (extracts/streams spontaneous <think> and guards unclosed thinks); empty = closed empty-think prefill ("Assistant: <think></think", 0-token thinking); off = agent-wire-v1.0 (bare "Assistant:", thinking forbidden).').volatile(),
   historyEmptyThink: z.boolean().default(DEFAULT_HARNESS.historyEmptyThink)
     .description('true (default): empty <think></think> before past assistant steps; false: keep past-step thinking in history.').volatile(),
-  keepCompletedTurnReasoning: z.boolean().default(false)
+  keepCompletedTurnReasoning: z.boolean().default(DEFAULT_KEEP_COMPLETED_TURN_REASONING)
     .description('Keep final assistant reasoning on completed prior turns across auto-fold boundaries (prevents empty <think></think> contagion at Turn 2+ when historyEmptyThink is false).').volatile(),
-  historyThinkMaxTokens: z.natural().default(0)
+  historyThinkMaxTokens: z.natural().default(DEFAULT_HISTORY_THINK_MAX_TOKENS)
     .description('Deterministic RWKV World token cap (60% head + 40% tail, append-only) for past-step reasoning when historyEmptyThink is false (0 = unlimited).').volatile(),
   maxSteps: z.natural().default(DEFAULT_HARNESS.maxSteps).description('Tool calls per user turn before the forced closeout.').volatile(),
   maxConsecutiveFailures: z.natural().default(DEFAULT_HARNESS.maxConsecutiveFailures).volatile(),

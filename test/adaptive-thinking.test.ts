@@ -262,3 +262,95 @@ test('RwkvAdapter.stream in thinking=auto streams both reasoning and text blocks
   assert.equal(reasoningEnds.length, 1, 'no duplicate reasoning block')
   assert.equal(textEnds.length, 1)
 })
+
+test('R3 P0-1 & P1-1: truncateTokensHeadTail never panics on multi-byte UTF-8, enforces strict budget, idempotence, and literal U+FFFD', () => {
+  const adversarial = [
+    '首先检查配置文件与路由逻辑，确认多轮上下文折叠时不会丢失关键状态。🚀✨🎉🔥💯'.repeat(4),
+    'Step 1: check ✓ and ✗ status markers in output logs and verify — em-dash handling.'.repeat(4),
+    '检查一下這个繁體字和生僻字：龘靐齉齾爩鱻麤龗灪龖厵纞虋讟鬱鹽麷'.repeat(3),
+    'a'.repeat(200),
+    '\uFFFD'.repeat(100),
+  ]
+  for (const input of adversarial) {
+    for (const cap of [1, 2, 3, 4, 5, 8, 16, 24, 32, 64, 128]) {
+      const out = truncateTokensHeadTail(input, cap)
+      const tok = countTokens(out)
+      assert.ok(tok <= cap, `cap=${cap}: got ${tok} tokens for "${out.slice(0, 40)}"`)
+      assert.equal(truncateTokensHeadTail(out, cap), out, `cap=${cap}: must be strictly idempotent`)
+    }
+  }
+  const fffd = truncateTokensHeadTail('\uFFFD'.repeat(100), 10)
+  assert.ok(fffd.length > 0, 'literal U+FFFD input must not be wiped to empty string')
+  assert.ok(countTokens(fffd) <= 10)
+})
+
+test('R3 P0-2: RwkvAdapter.stream multi-attempt settlement prevents rejected reasoning leak and preamble text corruption', async () => {
+  const makeAdapter = (steps: Array<{ text: string; finish?: GenerateResult['finish']; stop?: string; chunks?: string[] }>) => {
+    const adapter = new RwkvAdapter(() => ({
+      models: [{ id: 'm', backend: 'lightning', baseURL: 'http://127.0.0.1:1', model: 'g1n' }],
+      harness: { ...DEFAULT_HARNESS, thinking: 'auto', historyEmptyThink: false },
+      toolMode: 'mapped',
+      toolNames: 'dsh',
+      excludeTools: [],
+      includeDeveloper: false,
+      loopGuard: true,
+    }))
+    adapter.client = () => scriptedGenerator(steps).generator
+    return adapter
+  }
+
+  // Scenario A: Attempt 0 rejected tool with reasoning -> Attempt 1 intentional 0-think final
+  const a1 = makeAdapter([
+    { text: '<think>wrong plan</think><tool_call>{"name":"bad","arguments":{}}</tool_call>' },
+    { text: 'Direct final answer' },
+  ])
+  const c1 = []
+  for await (const c of a1.stream({
+    provider: 'rwkv',
+    model: 'm',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Check' }] }],
+  })) c1.push(c)
+  const rEnd1 = c1.flatMap(c => c.type === 'block-end' && c.block.type === 'reasoning' ? [c.block.text] : [])
+  const tEnd1 = c1.flatMap(c => c.type === 'block-end' && c.block.type === 'text' ? [c.block.text] : [])
+  assert.equal(rEnd1.length, 1)
+  assert.equal(rEnd1[0], '', 'rejected reasoning cleared on 0-think final')
+  assert.equal(tEnd1[0], 'Direct final answer')
+
+  // Scenario B: Attempt 0 preamble + rejected tool -> Attempt 1 <think> + final answer
+  const a2 = makeAdapter([
+    { text: 'Let me check.\n<tool_call>{"name":"bad","arguments":{}}</tool_call>' },
+    { text: '<think>second thought</think>Actual final answer' },
+  ])
+  const c2 = []
+  for await (const c of a2.stream({
+    provider: 'rwkv',
+    model: 'm',
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Check' }] }],
+  })) c2.push(c)
+  const rEnd2 = c2.flatMap(c => c.type === 'block-end' && c.block.type === 'reasoning' ? [c.block.text] : [])
+  const tEnd2 = c2.flatMap(c => c.type === 'block-end' && c.block.type === 'text' ? [c.block.text] : [])
+  assert.equal(tEnd2.length, 1)
+  assert.equal(tEnd2[0], 'Actual final answer', 'must not concatenate stale preamble')
+  assert.equal(rEnd2.length, 1)
+  assert.equal(rEnd2[0], 'second thought', 'attempt 2 reasoning preserved')
+})
+
+test('R3 P1-2: thinking=auto does not inject </think> into ordinary prose that mentions <think> mid-sentence', async () => {
+  const { generator, requests } = scriptedGenerator([
+    { text: 'Here is how <think> tags work in RWKV models when truncated', finish: 'length' },
+    { text: 'Concise final answer.', finish: 'stop' },
+  ])
+  const res = await decideStep({
+    history: [{ kind: 'user', text: 'Explain tags' }],
+    tools: TOOLS,
+    config: { ...DEFAULT_HARNESS, thinking: 'auto', historyEmptyThink: false },
+    generator,
+  })
+  assert.equal(res.decision.type, 'final')
+  assert.equal(res.decision.text, 'Concise final answer.')
+  assert.ok(
+    requests.every(r => !r.prompt.includes('\n</think>\n')),
+    'must not inject synthetic </think> continuation into mid-prose <think> mention',
+  )
+})
+

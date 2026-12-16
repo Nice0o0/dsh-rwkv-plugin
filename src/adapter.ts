@@ -16,6 +16,7 @@ import { decideStep, type GenerationTrace, type HarnessConfig } from './core/age
 import type { EditMode } from './core/defaults.ts'
 import { dshSystemSections } from './core/dsh-prompt.ts'
 import { currentDateLine, type ThinkingMode } from './core/prompt.ts'
+import { THINKING_SPEC } from './core/thinking.ts'
 import type { RelayOptions } from './core/relay.ts'
 import { buildCatalog, type ToolMode, type ToolNames, type ToolOverride } from './core/tools.ts'
 import type { WorklistOptions } from './core/worklist.ts'
@@ -277,10 +278,10 @@ export class RwkvAdapter extends LlmAdapter {
           },
         },
         hooks: {
-          ...harness.thinking === 'full' || harness.thinking === 'auto' ? { reasoning: reasoningDelta } : {},
+          ...THINKING_SPEC[harness.thinking].emitsReasoning ? { reasoning: reasoningDelta } : {},
           text: textDelta,
-          attempt: label => {
-            if (attempts++ > 0 && reasoningOpen) reasoningDelta(`\n\n[harness: ${label}]\n\n`)
+          attempt: () => {
+            attempts++
           },
           trace: writeTrace,
           ...(sessionId !== undefined && options.purpose === undefined ? {
@@ -323,21 +324,26 @@ export class RwkvAdapter extends LlmAdapter {
     if (sessionId !== undefined && step.foldEvent !== undefined && options.purpose === undefined) {
       this.settings.onFoldEvent?.(sessionId, step.foldEvent)
     }
+    // Authoritative block settlement: close any optimistically opened blocks with
+    // the winning attempt's verified reasoning/text so rejected attempts never
+    // leak reasoning or concatenate stale preamble prose into persisted history.
     if (reasoningOpen) {
-      yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: reasoning } }
+      yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: step.reasoning ?? '' } }
       reasoningOpen = false
       reasoningEmitted = true
       nextIndex = Math.max(nextIndex, 1)
-    } else if (!reasoningEmitted && step.reasoning && !textOpen) {
+    }
+    const { decision } = step
+    const repairs = decision.type === 'tool' ? [...decision.repairs] : []
+    let handed: { args: Record<string, unknown>; changes: ArgumentChange[] } | undefined
+    const emitUnstreamedReasoning = async function* (): AsyncIterable<StreamChunk> {
+      if (reasoningEmitted || !step.reasoning) return
       const rIdx = nextIndex++
       yield { type: 'block-start', index: rIdx, blockType: 'reasoning' }
       yield { type: 'reasoning-delta', index: rIdx, text: step.reasoning }
       yield { type: 'block-end', index: rIdx, block: { type: 'reasoning', text: step.reasoning } }
       reasoningEmitted = true
     }
-    const { decision } = step
-    const repairs = decision.type === 'tool' ? [...decision.repairs] : []
-    let handed: { args: Record<string, unknown>; changes: ArgumentChange[] } | undefined
     if (decision.type === 'final') {
       if (textOpen) {
         if (decision.text.startsWith(streamedText)) {
@@ -347,8 +353,11 @@ export class RwkvAdapter extends LlmAdapter {
             yield { type: 'text-delta', index: textIndex, text: rest }
           }
         }
-        yield { type: 'block-end', index: textIndex, block: { type: 'text', text: streamedText || decision.text } }
+        yield { type: 'block-end', index: textIndex, block: { type: 'text', text: decision.text } }
+        textOpen = false
+        yield* emitUnstreamedReasoning()
       } else {
+        yield* emitUnstreamedReasoning()
         const index = nextIndex++
         yield { type: 'block-start', index, blockType: 'text' }
         yield { type: 'text-delta', index, text: decision.text }
@@ -356,9 +365,10 @@ export class RwkvAdapter extends LlmAdapter {
       }
     } else {
       if (textOpen) {
-        yield { type: 'block-end', index: textIndex, block: { type: 'text', text: streamedText } }
+        yield { type: 'block-end', index: textIndex, block: { type: 'text', text: '' } }
         textOpen = false
       }
+      yield* emitUnstreamedReasoning()
       const index = nextIndex++
       const id = brandString<ToolCallId>(`call_${randomUUID().replace(/-/g, '').slice(0, 24)}`)
       const dshArgs = decision.tool.toDsh(decision.args)

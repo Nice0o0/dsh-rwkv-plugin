@@ -33,13 +33,9 @@ export function historyItemPromptBytes(
   historyThinkMaxTokens?: number,
 ): string {
   switch (item.kind) {
-    case 'call': {
-      const action = recordToolCall(item.name, item.args)
-      const think = historyEmptyThink ? '' : formatHistoryThink(item.reasoning ?? '', historyThinkMaxTokens)
-      return `Assistant: <think>${think}</think>${action}\n\n`
-    }
+    case 'call':
     case 'assistant': {
-      const action = collapseBlock(item.text)
+      const action = item.kind === 'call' ? recordToolCall(item.name, item.args) : collapseBlock(item.text)
       const think = historyEmptyThink ? '' : formatHistoryThink(item.reasoning ?? '', historyThinkMaxTokens)
       return `Assistant: <think>${think}</think>${action}\n\n`
     }
@@ -84,26 +80,36 @@ export function collectPairs(history: readonly HistoryItem[], from: number, to: 
   return pairs
 }
 
+function describeCallTarget(callItem: Extract<HistoryItem, { kind: 'call' }>, includeQueries = false): string {
+  const args = callItem.args
+  const firstQuery = includeQueries && Array.isArray(args.queries) && args.queries.length > 0 ? args.queries[0] : undefined
+  const rawKey = args.file_path ?? args.path ?? args.pattern ?? args.command ?? args.url ?? args.query ?? firstQuery
+  if (typeof rawKey !== 'string' || rawKey.trim() === '') return ''
+  const clean = rawKey.trim().replace(/\s+/g, ' ')
+  let target = clean.length > 80 ? `${clean.slice(0, 77)}...` : clean
+  if (callItem.name === 'edit_lines' && Array.isArray(args.edits) && args.edits.length > 0) {
+    const first = args.edits[0] as Record<string, unknown> | undefined
+    if (first && first.start_line !== undefined && first.end_line !== undefined) {
+      const extra = args.edits.length > 1 ? ` (+${args.edits.length - 1})` : ''
+      target = `${target}:${String(first.start_line)}-${String(first.end_line)}${extra}`
+    }
+  } else if (callItem.name === 'edit_lines' && args.start_line !== undefined && args.end_line !== undefined) {
+    target = `${target}:${String(args.start_line)}-${String(args.end_line)}`
+  }
+  return target
+}
+
+function stripReasoning(item: HistoryItem, keepAssistantReasoning: boolean): HistoryItem {
+  if ((item.kind !== 'call' && item.kind !== 'assistant') || !item.reasoning) return item
+  if (keepAssistantReasoning && item.kind === 'assistant') return item
+  return { ...item, reasoning: undefined }
+}
+
 function summarizeCallPair(
   callItem: Extract<HistoryItem, { kind: 'call' }>,
   resultItem: Extract<HistoryItem, { kind: 'result' }>,
 ): string {
-  const args = callItem.args
-  const rawKey = args.file_path ?? args.path ?? args.pattern ?? args.command ?? args.url ?? args.query
-  let target = ''
-  if (typeof rawKey === 'string' && rawKey.trim() !== '') {
-    const clean = rawKey.trim().replace(/\s+/g, ' ')
-    target = clean.length > 80 ? `${clean.slice(0, 77)}...` : clean
-    if (callItem.name === 'edit_lines' && Array.isArray(args.edits) && args.edits.length > 0) {
-      const first = args.edits[0] as Record<string, unknown> | undefined
-      if (first && first.start_line !== undefined && first.end_line !== undefined) {
-        const extra = args.edits.length > 1 ? ` (+${args.edits.length - 1})` : ''
-        target = `${target}:${String(first.start_line)}-${String(first.end_line)}${extra}`
-      }
-    } else if (callItem.name === 'edit_lines' && args.start_line !== undefined && args.end_line !== undefined) {
-      target = `${target}:${String(args.start_line)}-${String(args.end_line)}`
-    }
-  }
+  const target = describeCallTarget(callItem, true)
   let outcome = resultItem.ok ? 'ok' : 'error'
   if (resultItem.ok && callItem.name === 'bash') {
     const m = /\[exit code: (\d+)\]/.exec(resultItem.text)
@@ -181,10 +187,8 @@ export function foldCompletedTurn(
     const item = history[index]!
     if (hasFinal && fallbackPair !== undefined && index === fallbackPair.resultIndex && item.kind === 'result') {
       out.push(compactPriorResult(item))
-    } else if ((item.kind === 'call' || item.kind === 'assistant') && item.reasoning) {
-      out.push(options?.keepReasoning === true && item.kind === 'assistant' ? item : { ...item, reasoning: undefined })
     } else {
-      out.push(item)
+      out.push(stripReasoning(item, options?.keepReasoning === true))
     }
   }
   return out
@@ -295,23 +299,7 @@ export function maskResultInPlace(
   rawResultTokens?: number,
 ): Extract<HistoryItem, { kind: 'result' }> {
   if (resultItem.text.startsWith(FOLDED_OUTPUT_MARKER)) return resultItem
-  const args = callItem.args
-  const firstQuery = Array.isArray(args.queries) && args.queries.length > 0 ? args.queries[0] : undefined
-  const rawKey = args.file_path ?? args.path ?? args.pattern ?? args.command ?? args.url ?? args.query ?? firstQuery
-  let target = ''
-  if (typeof rawKey === 'string' && rawKey.trim() !== '') {
-    const clean = rawKey.trim().replace(/\s+/g, ' ')
-    target = clean.length > 80 ? `${clean.slice(0, 77)}...` : clean
-    if (callItem.name === 'edit_lines' && Array.isArray(args.edits) && args.edits.length > 0) {
-      const first = args.edits[0] as Record<string, unknown> | undefined
-      if (first && first.start_line !== undefined && first.end_line !== undefined) {
-        const extra = args.edits.length > 1 ? ` (+${args.edits.length - 1})` : ''
-        target = `${target}:${String(first.start_line)}-${String(first.end_line)}${extra}`
-      }
-    } else if (callItem.name === 'edit_lines' && args.start_line !== undefined && args.end_line !== undefined) {
-      target = `${target}:${String(args.start_line)}-${String(args.end_line)}`
-    }
-  }
+  const target = describeCallTarget(callItem, true)
   const trimmedTrailing = resultItem.text.endsWith('\n') ? resultItem.text.slice(0, -1) : resultItem.text
   const lineCount = resultItem.text === '' ? 0 : trimmedTrailing.split('\n').length
   const tokCount = rawResultTokens ?? countTokens(resultItem.text)
@@ -369,7 +357,7 @@ export function foldCompletedTurnCompact(
     if (item.kind === 'user' || isRuntimeContextNote(item)) {
       headItems.push(item)
     } else if (item.kind === 'assistant') {
-      assistantItems.push(options?.keepReasoning === true || !item.reasoning ? item : { ...item, reasoning: undefined })
+      assistantItems.push(stripReasoning(item, options?.keepReasoning === true))
     }
   }
   const out: HistoryItem[] = [...headItems]

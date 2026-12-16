@@ -16,6 +16,7 @@ import {
   type TurnState,
 } from './policy.ts'
 import { recordToolCall, toolResponse, type Entry } from './prompt.ts'
+import type { ThinkStreamMode } from './thinking.ts'
 import { isWorklistTool } from './todo-state.ts'
 import {
   coerceArguments,
@@ -92,6 +93,23 @@ export class ThinkSplitter {
   private textStopped = false
   private readonly emitReasoning: ((text: string) => void) | undefined
   private readonly emitText: ((text: string) => void) | undefined
+
+  static forMode(
+    mode: ThinkStreamMode,
+    emitReasoning?: (text: string) => void,
+    emitText?: (text: string) => void,
+  ): ThinkSplitter | undefined {
+    switch (mode) {
+      case 'open-think':
+        return (emitReasoning || emitText) ? new ThinkSplitter(emitReasoning, emitText, false, false, false) : undefined
+      case 'adaptive-think':
+        return (emitReasoning || emitText) ? new ThinkSplitter(emitReasoning, emitText, false, false, true) : undefined
+      case 'closed-withheld':
+        return emitText ? new ThinkSplitter(undefined, emitText, true, true, false) : undefined
+      case 'plain-text':
+        return emitText ? new ThinkSplitter(undefined, emitText, true, false, false) : undefined
+    }
+  }
 
   constructor(
     emitReasoning?: (text: string) => void,

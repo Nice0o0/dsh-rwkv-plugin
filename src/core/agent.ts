@@ -45,6 +45,7 @@ import {
   type PostToolReminderMode,
 } from './policy.ts'
 import { reconstructOutput, renderPrompt, systemPrompt, type Entry, type ThinkingMode } from './prompt.ts'
+import { DEFAULT_HISTORY_EMPTY_THINK, DEFAULT_THINKING, THINKING_SPEC } from './thinking.ts'
 import {
   cleanCardText,
   fallbackCard,
@@ -141,8 +142,8 @@ export interface HarnessConfig {
 }
 
 export const DEFAULT_HARNESS: HarnessConfig = {
-  thinking: 'full',
-  historyEmptyThink: true,
+  thinking: DEFAULT_THINKING,
+  historyEmptyThink: DEFAULT_HISTORY_EMPTY_THINK,
   maxSteps: DEFAULT_MAX_STEPS,
   maxConsecutiveFailures: DEFAULT_MAX_CONSECUTIVE_FAILURES,
   protocolRetries: DEFAULT_PROTOCOL_RETRIES,
@@ -235,7 +236,8 @@ const CARD_FINISH_TOKENS = 384
 
 export async function decideStep(input: StepInput): Promise<StepResult> {
   const { config, tools, hooks } = input
-  const reminder = config.thinking === 'off' ? POST_TOOL_REMINDER : POST_TOOL_REMINDER_THINK
+  const thinkSpec = THINKING_SPEC[config.thinking]
+  const reminder = thinkSpec.allowsThinkInReminder ? POST_TOOL_REMINDER_THINK : POST_TOOL_REMINDER
   const postToolReminderMode: PostToolReminderMode = config.postToolReminderMode ?? DEFAULT_POST_TOOL_REMINDER_MODE
   const worklistGuidance = config.worklist?.passive === true ? false : config.worklist?.systemGuidance
   const system = systemPrompt(
@@ -253,6 +255,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   let worklistTrace: WorklistTrace | undefined
   let stepFoldEvent: ContextFoldEvent | undefined
   let foldTraced = false
+  let attemptIndex = 0
 
   const generate = async (
     entries: readonly Entry[],
@@ -261,6 +264,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     prefill?: string,
     options?: { readonly rawAssistantPrefix?: string; readonly extraStops?: readonly string[] },
   ): Promise<{ loopCutoff: boolean; output: string; result: GenerateResult; prompt: string; promptTokens: number; tokenLogprobs?: readonly TokenLogprob[] }> => {
+    const currentAttempt = attemptIndex++
     const rawPrefix = options?.rawAssistantPrefix
     const prompt = renderPrompt(entries, {
       thinking: config.thinking,
@@ -271,7 +275,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     })
     hooks?.attempt?.(label)
     if (hooks?.wireStart !== undefined) {
-      const pastThinks = (config.thinking === 'full' || config.thinking === 'auto') && config.historyEmptyThink
+      const pastThinks = thinkSpec.emitsReasoning && config.historyEmptyThink
         ? entries.filter(entry => entry.role === 'assistant').map(entry => entry.reasoning ?? '')
         : undefined
       const fullEntries: Entry[] = [
@@ -294,17 +298,20 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         ...(stage !== 'card' && stepFoldEvent !== undefined ? { fold: stepFoldEvent } : {}),
       })
     }
-    const hasOpenThink = config.thinking === 'full' && prefill === undefined && rawPrefix === undefined
-    const hasAdaptiveThink = config.thinking === 'auto' && prefill === undefined && rawPrefix === undefined
-    const hasClosedWithheldThink = config.thinking === 'empty' && prefill === undefined && rawPrefix === undefined
-    const streamText = stage !== 'card' && prefill === undefined ? hooks?.text : undefined
-    const splitter = hasOpenThink && (hooks?.reasoning || streamText)
-      ? new ThinkSplitter(hooks?.reasoning, streamText, false)
-      : hasAdaptiveThink && (hooks?.reasoning || streamText)
-        ? new ThinkSplitter(hooks?.reasoning, streamText, false, false, true)
-        : !hasOpenThink && streamText
-          ? new ThinkSplitter(undefined, streamText, true, hasClosedWithheldThink)
-          : undefined
+    const bareMode = prefill === undefined && rawPrefix === undefined
+    const hasOpenThink = bareMode && thinkSpec.streamMode === 'open-think'
+    const hasAdaptiveThink = bareMode && thinkSpec.streamMode === 'adaptive-think'
+    const hasWithheldPrefix = bareMode && thinkSpec.withheldPrefix !== ''
+    // Only stream live deltas on attempt 0; retries settle authoritatively in adapter.ts
+    // so rejected attempts never concatenate onto or corrupt the accepted output.
+    const liveStream = currentAttempt === 0
+    const streamReasoning = liveStream && bareMode ? hooks?.reasoning : undefined
+    const streamText = liveStream && stage !== 'card' && prefill === undefined && rawPrefix === undefined ? hooks?.text : undefined
+    const splitter = ThinkSplitter.forMode(
+      bareMode ? thinkSpec.streamMode : 'plain-text',
+      streamReasoning,
+      streamText,
+    )
     const stops = options?.extraStops ? [...DECISION_STOPS, ...options.extraStops] : [...DECISION_STOPS]
     const request: GenerateRequest = {
       prompt,
@@ -336,8 +343,13 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     promptTokens += stepPromptTokens
 
     const opening = hasOpenThink ? '<think' : ''
+    const inOpenThink = (body: string): boolean => {
+      if (hasOpenThink) return thinkOpen(opening + body)
+      if (hasAdaptiveThink) return /^\s*<think(?:\s|>|$)/.test(body) && thinkOpen(body)
+      return false
+    }
     for (let resume = 0; resume < MAX_THINK_STOP_RESUMES; resume++) {
-      if (result.finish !== 'stop' || result.stop !== '</tool_call>' || !thinkOpen(opening + text) || endsWithCompleteCall(text)) break
+      if (result.finish !== 'stop' || result.stop !== '</tool_call>' || !inOpenThink(text) || endsWithCompleteCall(text)) break
       text += '</tool_call>'
       onDelta?.('</tool_call>')
       const remaining = request.maxTokens - spent
@@ -353,7 +365,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       result = { ...next, text }
     }
 
-    const needsClose = config.guards && result.finish === 'length' && (opening !== '' || config.thinking === 'auto') && thinkOpen(opening + text)
+    const needsClose = config.guards && result.finish === 'length' && inOpenThink(text)
     const loopCutoff = needsClose && config.loopGuard !== false && loopingThought(text)
     if (needsClose && !loopCutoff) {
       const closed = `${text.trimEnd()}\n</think>\n`
@@ -366,7 +378,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       result = { ...next, text }
     }
 
-    if (stage === 'card' && config.guards && result.finish === 'length' && (!opening || !thinkOpen(opening + text))) {
+    if (stage === 'card' && config.guards && !loopCutoff && result.finish === 'length' && !inOpenThink(text)) {
       const next = await input.generator.generate({ ...request, prompt: prompt + text, maxTokens: CARD_FINISH_TOKENS }, onDelta)
       generations++
       collectLogprobs(next)
@@ -378,7 +390,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     hooks?.wireEnd?.({ output: text, outputTokens: spent })
     const output = rawPrefix !== undefined
       ? `${rawPrefix.trimStart()}${text}`
-      : (hasOpenThink || hasClosedWithheldThink) ? reconstructOutput(text, config.thinking) : text
+      : hasWithheldPrefix ? reconstructOutput(text, config.thinking) : text
     return {
       output,
       loopCutoff,
@@ -411,11 +423,11 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   const parseOptions = { strict: !config.outputRepairs }
 
   let foldedUnread: readonly string[] | undefined
-  let lastAdaptiveReasoning: string | undefined
-  const extractAutoReasoning = (output: string): string | undefined => {
-    if (config.thinking !== 'auto') return undefined
+  let lastStepReasoning: string | undefined
+  const extractStepReasoning = (output: string): string | undefined => {
+    if (!thinkSpec.emitsReasoning) return undefined
     const extracted = extractThinking(output) || undefined
-    if (extracted) lastAdaptiveReasoning = extracted
+    if (extracted) lastStepReasoning = extracted
     return extracted
   }
   const done = (decision: Decision, reasoning?: string): StepResult => ({
@@ -516,7 +528,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     type: 'final', via: 'summary',
     text: isChinese(state.task) ? '检测到重复推理，本轮已中断，任务完成情况尚未确认。'
       : 'Stopped due to repetitive reasoning. Task completion is unverified.',
-  }, lastAdaptiveReasoning)
+  }, lastStepReasoning)
 
   const answerStage = async (entries: readonly Entry[], prelude: readonly string[], allowTools = false): Promise<StepResult> => {
     const trimmedEntries = liveWorklistNudge !== undefined
@@ -545,7 +557,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
           opener = '根据上面的工具结果，'
         } else if (openerMode !== 'zh-only' || !isChinese(state.task)) {
           extraStops = ['<tool_call>', '<tool_call']
-          rawAssistantPrefix = (config.thinking === 'off' || config.thinking === 'auto') ? undefined : ` <think>${priorThink}</think>\n`
+          rawAssistantPrefix = thinkSpec.prefillNeedsThinkTag ? ` <think>${priorThink}</think>\n` : undefined
         }
       }
       const genOpts = rawAssistantPrefix !== undefined || extraStops !== undefined
@@ -573,7 +585,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         && ((action.type === 'error' && action.kind === 'empty') || truncatedPlanningAtToolStop)
         && (result.stop === '<tool_call>' || result.stop === '<tool_call')
       ) {
-        const retryPrefix = (config.thinking === 'off' || config.thinking === 'auto') ? 'Summary:\n' : ` <think>${priorThink}</think>Summary:\n`
+        const retryPrefix = thinkSpec.prefillNeedsThinkTag ? ` <think>${priorThink}</think>Summary:\n` : ' Summary:\n'
         const retry = await generate(staged, 'answer', 'answer re-ask', undefined, {
           rawAssistantPrefix: retryPrefix,
           extraStops: ['<tool_call>', '<tool_call'],
@@ -587,8 +599,8 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         outputs.push(lastOutput)
         action = parseAction(lastOutput, result.finish, parseOptions)
       }
-      const extracted = extractAutoReasoning(output)
-      const answerReasoning = extracted ?? (config.thinking === 'auto' && (opener !== undefined || attempt === 2) ? (priorThink || undefined) : undefined)
+      const extracted = extractStepReasoning(output)
+      const answerReasoning = extracted ?? (thinkSpec.emitsReasoning && (opener !== undefined || attempt === 2) ? (priorThink || undefined) : undefined)
       if (allowTools && action.type === 'tool' && state.steps < config.maxSteps) {
         const gated = gateToolCall(action, state, tools, config, true)
         if (gated.type === 'run') {
@@ -610,7 +622,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       traced('answer', prompt, output, result, action, config.guards ? 're-ask' : 'raw', [], undefined, answerPromptTokens, answerLogprobs)
       if (attempt === 0) staged.push({ role: 'user', text: ANSWER_STAGE_REASK })
     }
-    const fallbackReasoning = config.thinking === 'auto' ? (priorThink || lastAdaptiveReasoning) : undefined
+    const fallbackReasoning = thinkSpec.emitsReasoning ? (priorThink || lastStepReasoning) : undefined
     if (!config.guards) return done(rawFinal(lastOutput), fallbackReasoning)
     const salvaged = config.fallbackSummary === false
       ? salvageLastResortAnswer(outputs, opener)
@@ -632,7 +644,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
     decisionOutputs.push(output)
     if (result.finish === 'cancelled') throw new DOMException('aborted', 'AbortError')
     const action = parseAction(output, result.finish, parseOptions)
-    const stepReasoning = extractAutoReasoning(output)
+    const stepReasoning = extractStepReasoning(output)
     const note = (outcome: string, gateRepairs?: readonly string[]) => traced('decision', prompt, output, result, action, outcome, gateRepairs, undefined, decisionPromptTokens, decisionLogprobs)
     if (loopCutoff) {
       note('loop-cutoff')
@@ -677,13 +689,13 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       if (state.steps > 0) return answerStage([...base, ...extra], [], true)
       if (config.fallbackSummary === false) {
         const salvaged = salvageLastResortAnswer(decisionOutputs)
-        if (salvaged !== '') return done({ type: 'final', text: cleanFinalText(salvaged), via: 'salvage' }, lastAdaptiveReasoning)
+        if (salvaged !== '') return done({ type: 'final', text: cleanFinalText(salvaged), via: 'salvage' }, lastStepReasoning)
       }
       return done({
         type: 'final',
         text: answerFallbackSummary(state.task, state.results),
         via: 'summary',
-      }, lastAdaptiveReasoning)
+      }, lastStepReasoning)
     }
     const kind = action.type === 'error' ? action.kind : 'empty'
     extra.push({ role: 'user', text: correction(kind) })

@@ -1,11 +1,12 @@
 // Model list cards and inline model editor for `RwkvSettings.tsx`.
 
 import { useEffect, useState } from 'react'
-import type { ThinkingMode } from '../core/prompt.ts'
+import type { ThinkingMode } from '../core/thinking.ts'
 import { AdapterPicker } from './AdapterPicker.tsx'
 import { ComboInput, EditorActions, Field, HeadersInput, NumberInput, SelectInput, TextInput } from './fields.tsx'
 import { Segment } from './Segment.tsx'
 import { StatePicker, useServerModels } from './StatePicker.tsx'
+import { formatModelThinkingBadge, THINKING_MODE_OPTIONS, thinkingUsesHistoryToggle } from './thinking-labels.ts'
 import { isHttpUrl, normalizeBaseURL } from './url.ts'
 
 export interface ModelDraft {
@@ -57,6 +58,7 @@ function modelFailure(model: ModelDraft, others: readonly ModelDraft[]): string 
 export function ModelEditor(props: {
   initial: ModelDraft
   others: readonly ModelDraft[]
+  globalHistoryEmptyThink?: boolean
   disabled: boolean
   onCancel: () => void
   onSave: (model: ModelDraft) => Promise<boolean>
@@ -154,15 +156,20 @@ export function ModelEditor(props: {
             <Field label="思考">
               <SelectInput
                 value={draft.thinking ?? ''} disabled={disabled}
-                options={[['', '跟随运行参数'], ['full', '开启'], ['auto', '自适应（auto）'], ['empty', '假思考（0 思考）'], ['off', '关闭']] as const}
+                options={[['', '跟随运行参数'], ...THINKING_MODE_OPTIONS] as const}
                 onChange={value => set('thinking', (value || undefined) as ThinkingMode | undefined)}
               />
             </Field>
-            {draft.thinking !== 'off' && draft.thinking !== 'empty' ? (
-              <Field label="历史步骤思考">
+            {thinkingUsesHistoryToggle(draft.thinking) ? (
+              <Field
+                label="历史步骤思考"
+                hint={draft.thinking === 'auto' && (draft.historyEmptyThink ?? props.globalHistoryEmptyThink) === true
+                  ? '当前会继承全局「历史空思考」，易锁死 0 思考；自适应模式建议改为「完整思考」。'
+                  : undefined}
+              >
                 <SelectInput
                   value={draft.historyEmptyThink === undefined ? '' : draft.historyEmptyThink ? 'on' : 'off'} disabled={disabled}
-                  options={[['', '跟随运行参数'], ['on', '历史空思考（推荐）'], ['off', '完整思考']] as const}
+                  options={[['', '跟随运行参数'], ['on', '历史空思考（老微调推荐）'], ['off', '完整思考']] as const}
                   onChange={value => set('historyEmptyThink', value === '' ? undefined : value === 'on')}
                 />
               </Field>
@@ -184,6 +191,7 @@ export function ModelEditor(props: {
 
 export function ModelCard(props: {
   model: ModelDraft
+  globalHistoryEmptyThink?: boolean
   editing: boolean
   others: readonly ModelDraft[]
   disabled: boolean
@@ -209,17 +217,7 @@ export function ModelCard(props: {
           {model.model}
           {stateId ? ` · state ${stateId}` : ''}
           {adapterId ? ` · adapter ${adapterId}` : ''}
-          {model.thinking === 'off'
-            ? ' · 思考关'
-            : model.thinking === 'empty'
-              ? ' · 假思考（0 思考）'
-              : model.thinking === 'auto'
-                ? ' · 自适应思考'
-                : model.historyEmptyThink === true
-                  ? ' · 历史空思考'
-                  : model.historyEmptyThink === false
-                    ? ' · 完整思考'
-                    : ''}
+          {formatModelThinkingBadge(model.thinking, model.historyEmptyThink, props.globalHistoryEmptyThink)}
         </span>
         <span className="rwkv-actions">
           {props.editing ? null : confirming ? (
@@ -235,7 +233,7 @@ export function ModelCard(props: {
           )}
         </span>
       </div>
-      {props.editing ? <ModelEditor initial={model} others={props.others} disabled={props.disabled} onCancel={props.onClose} onSave={props.onSave} /> : null}
+      {props.editing ? <ModelEditor initial={model} others={props.others} globalHistoryEmptyThink={props.globalHistoryEmptyThink} disabled={props.disabled} onCancel={props.onClose} onSave={props.onSave} /> : null}
     </li>
   )
 }

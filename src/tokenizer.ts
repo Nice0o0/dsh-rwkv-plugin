@@ -56,48 +56,117 @@ export function countTokens(text: string): number {
  * Deterministically truncate `text` to at most `maxTokens` RWKV World tokens
  * keeping ~60% head and ~40% tail joined by `separator`.
  *
- * Cuts only on valid RWKV token boundaries and backs off up to 3 tokens at the
- * cut edge if a multi-byte UTF-8 sequence was split across byte-level tokens
- * (avoiding U+FFFD replacement characters and mid-word subword corruption).
+ * Cuts only on valid Unicode code-point boundaries snapped to exact RWKV World
+ * token boundaries (verified against `encodeTokens(text)`) without ever calling
+ * WASM `decode()`, avoiding Rust WASM panics on incomplete multi-byte UTF-8
+ * slices, preserving literal U+FFFD inputs, and guaranteeing `countTokens(out) <= maxTokens`
+ * with strict idempotence.
  */
 export function truncateTokensHeadTail(text: string, maxTokens: number, separator = ' ... '): string {
   if (maxTokens <= 0) return text
-  const ids = encodeTokens(text)
-  if (ids.length <= maxTokens) return text
+  const fullIds = encodeTokens(text)
+  if (fullIds.length <= maxTokens) return text
 
-  const decodeHead = (len: number): string => {
-    let n = len
-    while (n > 0) {
-      const s = decodeTokens(ids.subarray(0, n))
-      if (!s.endsWith('\uFFFD')) return s
-      n--
+  const cps = Array.from(text)
+
+  const matchesPrefix = (ids: Uint16Array): boolean => {
+    if (ids.length === 0 || ids.length > fullIds.length) return false
+    for (let i = 0; i < ids.length; i++) {
+      if (ids[i] !== fullIds[i]) return false
     }
-    return ''
+    return true
   }
 
-  const decodeTail = (len: number): string => {
-    let n = len
-    while (n > 0) {
-      const s = decodeTokens(ids.subarray(ids.length - n))
-      if (!s.startsWith('\uFFFD')) return s
-      n--
+  const matchesSuffix = (ids: Uint16Array): boolean => {
+    if (ids.length === 0 || ids.length > fullIds.length) return false
+    const offset = fullIds.length - ids.length
+    for (let i = 0; i < ids.length; i++) {
+      if (ids[i] !== fullIds[offset + i]) return false
     }
-    return ''
+    return true
+  }
+
+  // Largest Unicode code-point prefix within `budget` tokens, snapped back to
+  // an exact RWKV token boundary of `fullIds` so words/tokens are never split.
+  const sliceHead = (budget: number): string => {
+    if (budget <= 0) return ''
+    let lo = 0
+    let hi = cps.length
+    while (lo < hi) {
+      const mid = Math.ceil((lo + hi) / 2)
+      if (encodeTokens(cps.slice(0, mid).join('')).length <= budget) lo = mid
+      else hi = mid - 1
+    }
+    if (lo === 0) return ''
+    for (let k = lo; k > 0 && lo - k <= 32; k--) {
+      const candidate = cps.slice(0, k).join('')
+      if (matchesPrefix(encodeTokens(candidate))) return candidate
+    }
+    return cps.slice(0, lo).join('')
+  }
+
+  // Longest Unicode code-point suffix within `budget` tokens, snapped forward to
+  // an exact RWKV token boundary of `fullIds`.
+  const sliceTail = (budget: number): string => {
+    if (budget <= 0) return ''
+    let lo = 0
+    let hi = cps.length
+    while (lo < hi) {
+      const mid = Math.floor((lo + hi) / 2)
+      if (encodeTokens(cps.slice(mid).join('')).length <= budget) hi = mid
+      else lo = mid + 1
+    }
+    if (lo >= cps.length) return ''
+    for (let s = lo; s < cps.length && s - lo <= 32; s++) {
+      const candidate = cps.slice(s).join('')
+      if (matchesSuffix(encodeTokens(candidate))) return candidate
+    }
+    return cps.slice(lo).join('')
   }
 
   const sepTokens = encodeTokens(separator).length
   const keep = maxTokens - sepTokens
   if (keep <= 1) {
-    return decodeHead(maxTokens).trimEnd()
+    let budget = maxTokens
+    while (budget > 0) {
+      const out = sliceHead(budget).trimEnd()
+      if (out === '' || countTokens(out) <= maxTokens) return out
+      budget--
+    }
+    return ''
   }
-  const headLen = Math.max(1, Math.floor(keep * 0.6))
-  const tailLen = Math.max(1, keep - headLen)
-  const head = decodeHead(headLen).trimEnd()
-  const tail = decodeTail(tailLen).trimStart()
-  if (head === '' && tail === '') return ''
-  if (head === '') return tail
-  if (tail === '') return head
-  return `${head}${separator}${tail}`
+
+  let headBudget = Math.max(1, Math.floor(keep * 0.6))
+  let tailBudget = Math.max(1, keep - headBudget)
+
+  const build = (hb: number, tb: number): string => {
+    const head = sliceHead(hb).trimEnd()
+    const tail = sliceTail(tb).trimStart()
+    if (head === '' && tail === '') return ''
+    if (head === '') return tail
+    if (tail === '') return head
+    return `${head}${separator}${tail}`
+  }
+
+  let out = build(headBudget, tailBudget)
+  // Re-tokenization across separator boundaries can occasionally add 1 token;
+  // shrink deterministically until the budget invariant holds strictly.
+  while (out !== '' && countTokens(out) > maxTokens && (headBudget > 0 || tailBudget > 0)) {
+    if (tailBudget >= headBudget && tailBudget > 0) tailBudget--
+    else if (headBudget > 0) headBudget--
+    else break
+    out = build(headBudget, tailBudget)
+  }
+  if (out !== '' && countTokens(out) > maxTokens) {
+    let budget = maxTokens
+    while (budget > 0) {
+      const fallback = sliceHead(budget).trimEnd()
+      if (fallback === '' || countTokens(fallback) <= maxTokens) return fallback
+      budget--
+    }
+    return ''
+  }
+  return out
 }
 
 /** Vocabulary size of the vendored tokenizer (65,530 = rwkv_vocab_v20230424). */

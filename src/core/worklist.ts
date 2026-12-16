@@ -226,38 +226,52 @@ function truncateTextToBudget(text: string, maxTokens: number): string {
 
 const PASS1_REASONING_MAX_TOKENS = 64
 
+interface HistoryThinkOpts {
+  readonly emptyThink: boolean
+  readonly maxTokens?: number
+  readonly keepReasoning: boolean
+}
+
+interface PriorFoldOpts extends HistoryThinkOpts {
+  readonly turnStart: number
+  readonly passive: boolean
+  readonly immediatePriorFold: boolean
+  readonly minFoldTokens: number
+  readonly backboneMax: number
+  readonly baseFixed: number
+  readonly cwd?: string
+}
+
 function foldPriorTurnsCompact(
   history: readonly HistoryItem[],
   userStarts: readonly number[],
-  emptyThink: boolean,
-  backboneMax: number,
-  cwd?: string,
-  keepReasoning = false,
-  historyThinkMaxTokens?: number,
+  opts: Pick<PriorFoldOpts, 'emptyThink' | 'maxTokens' | 'keepReasoning' | 'backboneMax' | 'cwd'>,
 ): { priorItems: HistoryItem[]; priorTokens: number } {
   if (userStarts.length <= 1) return { priorItems: [], priorTokens: 0 }
+  const countItems = (items: readonly HistoryItem[]) => itemsTokens(items, opts.emptyThink, opts.maxTokens)
+  const keepOpt = opts.keepReasoning ? { keepReasoning: true } : undefined
 
   const priorTurns: HistoryItem[][] = []
   for (let t = 0; t < userStarts.length - 1; t++) {
     const from = t === 0 ? 0 : userStarts[t]!
     const to = userStarts[t + 1]!
-    priorTurns.push(foldCompletedTurnCompact(history, from, to, cwd, keepReasoning ? { keepReasoning: true } : undefined))
+    priorTurns.push(foldCompletedTurnCompact(history, from, to, opts.cwd, keepOpt))
   }
 
-  let priorTokens = priorTurns.reduce((sum, turn) => sum + itemsTokens(turn, emptyThink, historyThinkMaxTokens), 0)
-  const pass1ReasoningCap = historyThinkMaxTokens !== undefined && historyThinkMaxTokens > 0
-    ? Math.min(PASS1_REASONING_MAX_TOKENS, historyThinkMaxTokens)
+  let priorTokens = priorTurns.reduce((sum, turn) => sum + countItems(turn), 0)
+  const pass1ReasoningCap = opts.maxTokens !== undefined && opts.maxTokens > 0
+    ? Math.min(PASS1_REASONING_MAX_TOKENS, opts.maxTokens)
     : PASS1_REASONING_MAX_TOKENS
 
   // Pass 1: truncate older prior turns' assistant replies (and preserved reasoning via 60/40 token cap) first.
-  for (let t = 0; t < priorTurns.length && priorTokens > backboneMax; t++) {
+  for (let t = 0; t < priorTurns.length && priorTokens > opts.backboneMax; t++) {
     const turn = priorTurns[t]!
     let changed = false
     const nextTurn = turn.map(item => {
       if (item.kind !== 'assistant') return item
       const trimText = item.text.length > 200
-      const renderedReasoning = !emptyThink && item.reasoning !== undefined
-        ? formatHistoryThink(item.reasoning, historyThinkMaxTokens)
+      const renderedReasoning = !opts.emptyThink && item.reasoning !== undefined
+        ? formatHistoryThink(item.reasoning, opts.maxTokens)
         : undefined
       const trimReasoning = renderedReasoning !== undefined && countTokens(renderedReasoning) > pass1ReasoningCap
       if (!trimText && !trimReasoning) return item
@@ -269,30 +283,26 @@ function foldPriorTurnsCompact(
       }
     })
     if (changed) {
-      const oldTok = itemsTokens(turn, emptyThink, historyThinkMaxTokens)
-      const newTok = itemsTokens(nextTurn, emptyThink, historyThinkMaxTokens)
+      priorTokens += countItems(nextTurn) - countItems(turn)
       priorTurns[t] = nextTurn
-      priorTokens += newTok - oldTok
     }
   }
 
   // Pass 2: drop oldest non-Turn-1 prior turns while preserving Turn 1 (`priorTurns[0]`).
-  while (priorTurns.length > 1 && priorTokens > backboneMax) {
+  while (priorTurns.length > 1 && priorTokens > opts.backboneMax) {
     const [dropped] = priorTurns.splice(1, 1)
-    if (dropped !== undefined) priorTokens -= itemsTokens(dropped, emptyThink, historyThinkMaxTokens)
+    if (dropped !== undefined) priorTokens -= countItems(dropped)
   }
 
   // Pass 3: if Turn 1 alone still exceeds backboneMax, strip its assistant reply and
   // cap its user text while ALWAYS preserving Turn 1's runtime-context note(s).
-  if (priorTurns.length === 1 && priorTokens > backboneMax) {
+  if (priorTurns.length === 1 && priorTokens > opts.backboneMax) {
     const turn0 = priorTurns[0]!
     const runtimeNotes = turn0.filter(isRuntimeContextNote)
-    const nonAssistant = turn0.filter(item => item.kind !== 'assistant')
-    let candidate: HistoryItem[] = nonAssistant
-    let candidateTok = itemsTokens(candidate, emptyThink, historyThinkMaxTokens)
-    if (candidateTok > backboneMax) {
-      const runtimeTok = itemsTokens(runtimeNotes, emptyThink, historyThinkMaxTokens)
-      const remainingForUser = Math.max(16, backboneMax - runtimeTok)
+    let candidate: HistoryItem[] = turn0.filter(item => item.kind !== 'assistant')
+    let candidateTok = countItems(candidate)
+    if (candidateTok > opts.backboneMax) {
+      const remainingForUser = Math.max(16, opts.backboneMax - countItems(runtimeNotes))
       const users = turn0.filter((item): item is Extract<HistoryItem, { kind: 'user' }> => item.kind === 'user')
       const perUserBudget = users.length > 0 ? Math.floor(remainingForUser / users.length) : remainingForUser
       candidate = turn0.flatMap<HistoryItem>(item => {
@@ -300,7 +310,7 @@ function foldPriorTurnsCompact(
         if (item.kind === 'user') return [{ kind: 'user' as const, text: truncateTextToBudget(item.text, perUserBudget) }]
         return []
       })
-      candidateTok = itemsTokens(candidate, emptyThink, historyThinkMaxTokens)
+      candidateTok = countItems(candidate)
     }
     priorTurns[0] = candidate
     priorTokens = candidateTok
@@ -312,47 +322,36 @@ function foldPriorTurnsCompact(
 function foldPriorTurns(
   history: readonly HistoryItem[],
   userStarts: readonly number[],
-  turnStart: number,
-  emptyThink: boolean,
-  passive: boolean,
-  immediatePriorFold: boolean,
-  minFoldTokens: number,
-  backboneMax: number,
-  baseFixed: number,
-  cwd?: string,
-  keepReasoning = false,
-  historyThinkMaxTokens?: number,
+  opts: PriorFoldOpts,
 ): { priorItems: HistoryItem[]; priorTokens: number } {
-  if (immediatePriorFold) {
-    return foldPriorTurnsCompact(history, userStarts, emptyThink, backboneMax, cwd, keepReasoning, historyThinkMaxTokens)
+  if (opts.immediatePriorFold) {
+    return foldPriorTurnsCompact(history, userStarts, opts)
   }
+  const countItems = (items: readonly HistoryItem[]) => itemsTokens(items, opts.emptyThink, opts.maxTokens)
+  const keepOpt = opts.keepReasoning ? { keepReasoning: true } : undefined
   const priorTurns: HistoryItem[][] = []
-  if (passive && userStarts.length > 1) {
+  if (opts.passive && userStarts.length > 1) {
     const rawTurns: HistoryItem[][] = []
     const foldedTurns: HistoryItem[][] = []
     for (let t = 0; t < userStarts.length - 1; t++) {
       const from = t === 0 ? 0 : userStarts[t]!
       const to = userStarts[t + 1]!
       rawTurns.push(history.slice(from, to))
-      foldedTurns.push(foldCompletedTurn(history, from, to, keepReasoning ? { keepReasoning: true } : undefined))
+      foldedTurns.push(foldCompletedTurn(history, from, to, keepOpt))
     }
-    const activeRawTokens = itemsTokens(history.slice(turnStart), emptyThink, historyThinkMaxTokens)
-    if (minFoldTokens > 0) {
+    const activeRawTokens = countItems(history.slice(opts.turnStart))
+    if (opts.minFoldTokens > 0) {
       for (const raw of rawTurns) priorTurns.push(raw)
-      let totalPrior = priorTurns.reduce((sum, turn) => sum + itemsTokens(turn, emptyThink, historyThinkMaxTokens), 0)
+      let totalPrior = priorTurns.reduce((sum, turn) => sum + countItems(turn), 0)
       for (let t = 0; t < priorTurns.length; t++) {
-        if (baseFixed + totalPrior + activeRawTokens < minFoldTokens) break
-        const oldTok = itemsTokens(priorTurns[t]!, emptyThink, historyThinkMaxTokens)
-        const newTok = itemsTokens(foldedTurns[t]!, emptyThink, historyThinkMaxTokens)
+        if (opts.baseFixed + totalPrior + activeRawTokens < opts.minFoldTokens) break
+        totalPrior += countItems(foldedTurns[t]!) - countItems(priorTurns[t]!)
         priorTurns[t] = foldedTurns[t]!
-        totalPrior += newTok - oldTok
       }
-      for (let t = 0; t < priorTurns.length && totalPrior > backboneMax; t++) {
+      for (let t = 0; t < priorTurns.length && totalPrior > opts.backboneMax; t++) {
         if (priorTurns[t] === foldedTurns[t]) continue
-        const oldTok = itemsTokens(priorTurns[t]!, emptyThink, historyThinkMaxTokens)
-        const newTok = itemsTokens(foldedTurns[t]!, emptyThink, historyThinkMaxTokens)
+        totalPrior += countItems(foldedTurns[t]!) - countItems(priorTurns[t]!)
         priorTurns[t] = foldedTurns[t]!
-        totalPrior += newTok - oldTok
       }
     } else {
       for (const folded of foldedTurns) priorTurns.push(folded)
@@ -361,14 +360,13 @@ function foldPriorTurns(
     for (let t = 0; t < userStarts.length - 1; t++) {
       const from = t === 0 ? 0 : userStarts[t]!
       const to = userStarts[t + 1]!
-      priorTurns.push(foldCompletedTurn(history, from, to, keepReasoning ? { keepReasoning: true } : undefined))
+      priorTurns.push(foldCompletedTurn(history, from, to, keepOpt))
     }
   }
 
-  let priorTokens = priorTurns.reduce((sum, turn) => sum + itemsTokens(turn, emptyThink, historyThinkMaxTokens), 0)
-  while (priorTurns.length > 0 && priorTokens > backboneMax) {
-    const dropped = priorTurns.shift()!
-    priorTokens -= itemsTokens(dropped, emptyThink, historyThinkMaxTokens)
+  let priorTokens = priorTurns.reduce((sum, turn) => sum + countItems(turn), 0)
+  while (priorTurns.length > 0 && priorTokens > opts.backboneMax) {
+    priorTokens -= countItems(priorTurns.shift()!)
   }
   return { priorItems: priorTurns.flat(), priorTokens }
 }
@@ -418,20 +416,18 @@ export function foldWorklist(history: readonly HistoryItem[], input: FoldWorklis
     : 0
   const baseFixed = input.systemTokens + framingTok
 
-  const { priorItems, priorTokens } = foldPriorTurns(
-    history,
-    userStarts,
+  const { priorItems, priorTokens } = foldPriorTurns(history, userStarts, {
     turnStart,
     emptyThink,
+    keepReasoning: keepCompletedTurnReasoning,
+    ...(historyThinkMaxTokens === undefined ? {} : { maxTokens: historyThinkMaxTokens }),
     passive,
     immediatePriorFold,
     minFoldTokens,
     backboneMax,
     baseFixed,
-    input.cwd,
-    keepCompletedTurnReasoning,
-    historyThinkMaxTokens,
-  )
+    ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+  })
 
   const pairs = collectPairs(history, turnStart, history.length)
   const baseOverhead = input.systemTokens + framingTok + priorTokens
