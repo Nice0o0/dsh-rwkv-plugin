@@ -175,6 +175,19 @@ Across greedy decoding, zero-penalty runs, higher temperatures, and penalty swee
 
 The main pitfall is straightforward: **do not use greedy decoding (`temperature = 0`) or set repetition penalties to zero on RWKV-7**. Both caused repetition loops to jump **3–4×** and noticeably reduced scores.
 
+We also ran a dedicated 4-arm comparison on top of the recommended thinking-management harness (`160-token` head/tail truncation + cross-turn retention + bare `Assistant:` opening), holding the repetition penalties fixed (`presence = 0.5, frequency = 0.2, decay = 0.996`), to contrast **low-temperature / high-`top_p`** against the classic RWKV **`T = 1.0` / low-`top_p`** recipe (240 tasks × 3 runs each, zero errors):
+
+| Sampling Pair (same penalties) | Unmatched-Edit Guard | Relative Score vs. Default | Wall Time | Observed Behavioral Profile |
+|---|---|---:|---:|---|
+| **`T = 0.35, top_p = 0.85`** (recommended default) | Off | Baseline (`0%`) | **Fastest (`1.00×`)** | Best overall balance: highest edit execution success rate among pure-sampling runs (`58.1%`), with moderate preamble noise and duplicate blocks |
+| **`T = 0.35, top_p = 0.95`** (low-T / high-`top_p`) | Off | Tied (`+1.0%`, n.s.) | `1.12×` | Fewest duplicate blocks and slightly more clean final answers, but the wider `0.95` tail increases pre-tool preamble chatter by ~1/3 |
+| **`T = 1.00, top_p = 0.40`** (`T = 1` / low-`top_p`) | Off | Tied (`+0.8%`, n.s.) | `1.09×` | High-confidence steps act nearly greedy, giving the **cleanest wire protocol** (lowest preamble chatter and length cutoffs), but flatter high-entropy steps cause slightly more duplicate blocks, read-before-edit violations, and lower edit execution success (`54.3%`) |
+| **`T = 0.35, top_p = 0.85`** + edit guard | On | Slightly higher (`+3.7%`, n.s.) | `1.06×` | Lifts edit execution success to `60.4%` and trims read-before-edit misses by ~20% (kept opt-in) |
+
+Two practical takeaways:
+- **Low-T sharpening (`0.35 / 0.85–0.95`) and `T = 1.0` tight nucleus truncation (`1.0 / 0.4`) score identically overall**: paired per-task comparisons are essentially a 1:1 tie. Defaulting to `T = 0.35, top_p = 0.85` gives the fastest runtime and cleanest edit reliability, while teams already standardized on `T = 1.0, top_p = 0.4` can use it safely as long as repetition penalties stay enabled.
+- **What actually hurts is high temperature combined with a wide `top_p`**: settings like `T = 0.6, top_p = 0.85` expose the low-probability tail, spiking pre-tool chatter and lowering scores, whereas tightening `top_p` to `0.4` keeps formatting clean even at `T = 1.0`.
+
 ### 3.3 Post-Tool `User:` Reminder & Model-Specific Notes
 
 Notice in Cases A and C above that every `<tool_response>` is followed by a separate `User: Use the Tool results above...` message. Separating raw tool output from the action reminder (answer if evidence is sufficient, never repeat a successful call, do not echo the tool payload) is a v1 harness pattern we deliberately kept: on **G1N 7.2B**, removing it, restricting it to failures only, or even merging it into the `<tool_response>` message consistently lowered scores.
