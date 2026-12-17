@@ -5,13 +5,15 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { RwkvAdapter } from '../src/adapter.ts'
 import type { GenerateRequest, GenerateResult, Generator } from '../src/backend/generator.ts'
 import { decideStep, DEFAULT_HARNESS, type HarnessConfig } from '../src/core/agent.ts'
 import { resolveTolerantEdit } from '../src/core/edit-modes/tolerant.ts'
 import { historyItemPromptBytes } from '../src/core/fold-pairs.ts'
+import { extractThinking, parseAction } from '../src/core/parse.ts'
 import type { HistoryItem } from '../src/core/policy.ts'
 import { renderPrompt } from '../src/core/prompt.ts'
-import { gateToolCall } from '../src/core/step-gates.ts'
+import { gateToolCall, ThinkSplitter } from '../src/core/step-gates.ts'
 import type { DshToolSchema, WireTool } from '../src/core/tools.ts'
 import {
   canonicalWireProfileJson,
@@ -472,4 +474,201 @@ test('H4: WireProfile fingerprint is deterministic and scripts/render-wire.ts re
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
   }
+})
+
+// --- #36/#41: Orphan `</think>` lossless recovery & history normalization in thinking='auto' ---
+
+test('auto orphan </think>: recovers fenced/no-newline planning + tool call without swallowing as final, cleans stray leading >, and preserves tool JSON containing </think>', async () => {
+  const autoCfg: HarnessConfig = {
+    ...DEFAULT_HARNESS,
+    thinking: 'auto',
+    historyEmptyThink: false,
+    historyThinkMaxTokens: 160,
+    keepCompletedTurnReasoning: true,
+    duplicateGateMode: 'bounded',
+  }
+
+  // 1) Exact #36 killer shape: long multi-line planning with fenced code block + `</think><tool_call>` (no newline, stop-stripped `</tool_call>`).
+  const longPlan = [
+    'Let me inspect the database schema and prepare the migration script carefully.',
+    '```python',
+    'def migrate(conn):',
+    '    conn.execute("CREATE TABLE users(id INT)")',
+    '```',
+    'Now apply the edit to app.py directly.',
+  ].join('\n')
+  const rawOrphanEdit = `${longPlan}</think><tool_call>{"name":"edit","arguments":{"file_path":"app.py","old_string":"x = 1","new_string":"x = 2"}}`
+  const { generator: gen1 } = makeGenerator([rawOrphanEdit])
+  const step1 = await decideStep({
+    history: [{ kind: 'user', text: 'Update app.py' }],
+    tools: SAMPLE_TOOLS,
+    config: autoCfg,
+    generator: gen1,
+  })
+  assert.equal(step1.decision.type, 'tool', 'must NOT swallow valid tool call as final')
+  if (step1.decision.type === 'tool') {
+    assert.equal(step1.decision.tool.name, 'edit')
+    assert.deepEqual(step1.decision.args, { file_path: 'app.py', old_string: 'x = 1', new_string: 'x = 2' })
+    assert.ok(step1.decision.repairs.includes('orphan_think_close_recovered'))
+    assert.ok(!step1.decision.repairs.includes('preamble_stripped'), 'must not mislabel as preamble_stripped')
+  }
+  assert.equal(step1.reasoning, longPlan, 'orphan reasoning extracted losslessly')
+
+  // 2) Stray leading `>` from legacy `Assistant: <think` prefill habit is cleaned from extracted reasoning.
+  const strayGt = '>Check app.py before editing.\n</think><tool_call>{"name":"read","arguments":{"file_path":"app.py"}}</tool_call>'
+  assert.equal(extractThinking(strayGt, { allowOrphanClose: true }), 'Check app.py before editing.')
+  const parsedGt = parseAction(strayGt, 'stop', { allowOrphanThinkClose: true })
+  assert.equal(parsedGt.type, 'tool')
+  if (parsedGt.type === 'tool') assert.ok(parsedGt.repairs.includes('orphan_think_close_recovered'))
+
+  // 3) Tool JSON argument literally containing `</think>` splits at the real outer `</think>`, not inside JSON.
+  const jsonWithClose = 'Update prompt tag handling.</think><tool_call>{"name":"edit","arguments":{"file_path":"p.ts","old_string":"a","new_string":"</think>"}}</tool_call>'
+  const parsedJsonClose = parseAction(jsonWithClose, 'stop', { allowOrphanThinkClose: true })
+  assert.equal(parsedJsonClose.type, 'tool')
+  if (parsedJsonClose.type === 'tool') {
+    assert.equal(parsedJsonClose.args.new_string, '</think>')
+    assert.ok(parsedJsonClose.repairs.includes('orphan_think_close_recovered'))
+  }
+  assert.equal(extractThinking(jsonWithClose, { allowOrphanClose: true }), 'Update prompt tag handling.')
+
+  // 4) Reasoning mentioning `</think>` before the real `</think><tool_call>` splits at the real closing tag.
+  const nestedMention = 'Remember to close with </think> before calling.\n</think><tool_call>{"name":"read","arguments":{"file_path":"a.py"}}</tool_call>'
+  const parsedNested = parseAction(nestedMention, 'stop', { allowOrphanThinkClose: true })
+  assert.equal(parsedNested.type, 'tool')
+  assert.equal(extractThinking(nestedMention, { allowOrphanClose: true }), 'Remember to close with </think> before calling.')
+
+  // 5) Empty prefix before orphan `</think>` still recovers tool call and leaves reasoning undefined (0 empty shells!).
+  const { generator: genEmptyPrefix } = makeGenerator(['</think><tool_call>{"name":"read","arguments":{"file_path":"a.py"}}</tool_call>'])
+  const stepEmptyPrefix = await decideStep({
+    history: [{ kind: 'user', text: 'Read a.py' }],
+    tools: SAMPLE_TOOLS,
+    config: autoCfg,
+    generator: genEmptyPrefix,
+  })
+  assert.equal(stepEmptyPrefix.decision.type, 'tool')
+  assert.equal(stepEmptyPrefix.reasoning, undefined)
+})
+
+test('auto orphan </think>: streaming ThinkSplitter never leaks </think> or <tool_call>, history normalizes recovered reasoning to 160-tok <think>...</think>, and true 0-think skips stay tag-free', async () => {
+  // 1) ThinkSplitter streaming boundary on orphan `</think><tool_call>` stops cleanly before `</think>`.
+  const streamedR: string[] = []
+  const streamedT: string[] = []
+  const splitter = ThinkSplitter.forMode('adaptive-think', d => streamedR.push(d), d => streamedT.push(d))!
+  for (const chunk of ['Plan ', 'step 1.</thi', 'nk><tool_', 'call>{"name":"read","arguments":{"file_path":"a.py"}}</tool_call>']) {
+    splitter.feed(chunk)
+  }
+  assert.equal(streamedR.join(''), '')
+  assert.ok(!streamedT.join('').includes('</think'), 'must never leak </think>')
+  assert.ok(!streamedT.join('').includes('<tool_call'), 'must never leak <tool_call>')
+
+  // 2) RwkvAdapter.stream authoritatively settles optimistic text block to empty and persists recovered reasoning + tool-call.
+  const longReason = Array.from({ length: 80 }, (_, i) => `planning_detail_${i}_verify_schema`).join(' ')
+  const adapter = new RwkvAdapter(() => ({
+    models: [{ id: 'm', backend: 'lightning', baseURL: 'http://127.0.0.1:1', model: 'g1n' }],
+    harness: {
+      ...DEFAULT_HARNESS,
+      thinking: 'auto',
+      historyEmptyThink: false,
+      historyThinkMaxTokens: 160,
+      keepCompletedTurnReasoning: true,
+    },
+    toolMode: 'mapped',
+    toolNames: 'dsh',
+    excludeTools: [],
+    includeDeveloper: false,
+    loopGuard: true,
+  }))
+  adapter.client = () => makeGenerator([
+    `${longReason}</think><tool_call>{"name":"read","arguments":{"file_path":"a.py"}}</tool_call>`,
+  ]).generator
+
+  const chunks = []
+  for await (const c of adapter.stream({
+    provider: 'rwkv',
+    model: 'm',
+    tools: SAMPLE_DSH_SCHEMAS.map(s => ({ name: s.name, description: s.description, parameters: s.parameters })),
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'Inspect a.py' }] }],
+  })) {
+    chunks.push(c)
+  }
+  const textEnds = chunks.flatMap(c => c.type === 'block-end' && c.block.type === 'text' ? [c.block.text] : [])
+  const reasonEnds = chunks.flatMap(c => c.type === 'block-end' && c.block.type === 'reasoning' ? [c.block.text] : [])
+  const toolEnds = chunks.flatMap(c => c.type === 'block-end' && c.block.type === 'tool-call' ? [c.block.name] : [])
+  assert.ok(textEnds.every(t => t === ''), 'optimistic text settled to empty on recovered tool call')
+  assert.deepEqual(reasonEnds, [longReason], 'recovered orphan reasoning persisted authoritatively')
+  assert.deepEqual(toolEnds, ['read'])
+
+  // 3) Step 2 sees normalized `<think>...(<=160 tok)...</think>` for Step 1; Step 2 true 0-think skip stays tag-free in Step 3.
+  const historyAfterStep1: HistoryItem[] = [
+    { kind: 'user', text: 'Inspect and fix a.py' },
+    { kind: 'call', id: 'c1', name: 'read', args: { file_path: 'a.py' }, reasoning: longReason },
+    { kind: 'result', id: 'c1', name: 'read', ok: true, text: '1: x = 1' },
+  ]
+  const { generator: gen2, requests: req2 } = makeGenerator([
+    '<tool_call>{"name":"edit","arguments":{"file_path":"a.py","old_string":"x = 1","new_string":"x = 2"}}</tool_call>',
+  ])
+  const step2 = await decideStep({
+    history: historyAfterStep1,
+    tools: SAMPLE_TOOLS,
+    config: {
+      ...DEFAULT_HARNESS,
+      thinking: 'auto',
+      historyEmptyThink: false,
+      historyThinkMaxTokens: 160,
+      keepCompletedTurnReasoning: true,
+    },
+    generator: gen2,
+  })
+  assert.equal(step2.decision.type, 'tool')
+  if (step2.decision.type === 'tool') assert.deepEqual(step2.decision.repairs, [], 'true 0-think skip triggers zero repairs')
+  assert.equal(step2.reasoning, undefined, 'true 0-think skip keeps reasoning undefined')
+  assert.equal(countEmptyHistoryThinkShells(req2[0]!.prompt), 0)
+  const normMatch = /Assistant: <think>([\s\S]*?)<\/think><tool_call>\{"name":"read"/.exec(req2[0]!.prompt)
+  assert.ok(normMatch?.[1], 'Step 1 orphan reasoning normalized into canonical <think>...</think>')
+  assert.ok(countTokens(normMatch[1]) <= 160, 'normalized history reasoning respects 160-tok cap')
+
+  const historyAfterStep2: HistoryItem[] = [
+    ...historyAfterStep1,
+    { kind: 'call', id: 'c2', name: 'edit', args: { file_path: 'a.py', old_string: 'x = 1', new_string: 'x = 2' } },
+    { kind: 'result', id: 'c2', name: 'edit', ok: true, text: 'ok' },
+  ]
+  const step3Prompt = renderPrompt(
+    [
+      { role: 'user', text: 'Inspect and fix a.py' },
+      { role: 'assistant', text: '<tool_call>{"name":"read","arguments":{"file_path":"a.py"}}</tool_call>', reasoning: longReason },
+      { role: 'user', text: '<tool_response>{"ok":true,"tool":"read","result":"1: x = 1"}</tool_response>' },
+      { role: 'assistant', text: '<tool_call>{"name":"edit","arguments":{"file_path":"a.py","old_string":"x = 1","new_string":"x = 2"}}</tool_call>' },
+      { role: 'user', text: '<tool_response>{"ok":true,"tool":"edit","result":"ok"}</tool_response>' },
+    ],
+    { thinking: 'auto', historyEmptyThink: false, historyThinkMaxTokens: 160 },
+  )
+  assert.equal(countEmptyHistoryThinkShells(step3Prompt), 0)
+  assert.ok(step3Prompt.includes('Assistant: <tool_call>{"name":"edit"'), 'true 0-think step renders tag-free without empty shell')
+
+  // 4) Orphan `</think>` on final answer extracts reasoning & cleans final text, while prose mentions of `</think>` are NOT split.
+  const { generator: genFin } = makeGenerator(['Checked file, value is 42.\n</think>The value in a.py is 42.'])
+  const stepFin = await decideStep({
+    history: historyAfterStep2,
+    tools: SAMPLE_TOOLS,
+    config: { ...DEFAULT_HARNESS, thinking: 'auto', historyEmptyThink: false },
+    generator: genFin,
+  })
+  assert.equal(stepFin.decision.type, 'final')
+  if (stepFin.decision.type === 'final') assert.equal(stepFin.decision.text, 'The value in a.py is 42.')
+  assert.equal(stepFin.reasoning, 'Checked file, value is 42.')
+
+  const { generator: genProse } = makeGenerator([
+    'Use `</think>` to end a reasoning block, because the </think> tag is a delimiter.',
+  ])
+  const stepProse = await decideStep({
+    history: [{ kind: 'user', text: 'Explain the delimiter' }],
+    tools: SAMPLE_TOOLS,
+    config: { ...DEFAULT_HARNESS, thinking: 'auto', historyEmptyThink: false },
+    generator: genProse,
+  })
+  assert.equal(stepProse.decision.type, 'final')
+  if (stepProse.decision.type === 'final') {
+    assert.equal(stepProse.decision.text, 'Use `</think>` to end a reasoning block, because the </think> tag is a delimiter.')
+  }
+  assert.equal(stepProse.reasoning, undefined, 'prose mentioning </think> must not be split into reasoning')
 })

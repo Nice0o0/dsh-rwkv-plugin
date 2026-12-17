@@ -432,13 +432,14 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       ...attachFold === undefined ? {} : { fold: attachFold },
     })
   }
-  const parseOptions = { strict: !config.outputRepairs }
+  const allowOrphanThinkClose = config.thinking === 'auto' && config.outputRepairs
+  const parseOptions = { strict: !config.outputRepairs, allowOrphanThinkClose }
 
   let foldedUnread: readonly string[] | undefined
   let lastStepReasoning: string | undefined
   const extractStepReasoning = (output: string): string | undefined => {
     if (!thinkSpec.emitsReasoning) return undefined
-    const extracted = extractThinking(output) || undefined
+    const extracted = extractThinking(output, { allowOrphanClose: allowOrphanThinkClose }) || undefined
     if (extracted) lastStepReasoning = extracted
     return extracted
   }

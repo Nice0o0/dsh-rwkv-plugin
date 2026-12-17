@@ -29,12 +29,91 @@ export function trimWithheldOpening(text: string): string {
   return rest.startsWith('<tool_call') ? rest : text
 }
 
-/** Reasoning text of a leading think block, open or closed. */
-export function extractThinking(text: string): string {
+/**
+ * Split an adaptive-mode output where the model omitted `<think>` and emitted
+ * `...reasoning...</think><action>` (orphan closing `</think>`).
+ *
+ * Pass 1 looks for a `</think>` whose prefix contains no `<think` and whose
+ * suffix parses cleanly as a tool call or exit (preferring a direct protocol
+ * envelope so `</think>` literals inside reasoning or tool JSON never misfire).
+ * Pass 2 handles orphan `</think>` before a final answer while guarding against
+ * quoted or inline prose mentions of `</think>`.
+ */
+export function splitOrphanThinkClose(
+  value: string,
+  finish: FinishReason = 'stop',
+): { readonly reasoning: string; readonly rest: string; readonly hasToolOrExit: boolean } | undefined {
+  const trimmed = value.trimStart()
+  if (trimmed === '' || trimmed.startsWith('<think>') || trimmed.startsWith('<tool_call>')) return undefined
+  const closePositions: number[] = []
+  let pos = trimmed.indexOf('</think>')
+  while (pos >= 0) {
+    closePositions.push(pos)
+    pos = trimmed.indexOf('</think>', pos + '</think>'.length)
+  }
+  if (closePositions.length === 0) return undefined
+
+  const cleanOrphanReasoning = (raw: string): string =>
+    raw.replace(/^>(?![>= ])/, '').trim()
+
+  // Pass 1a: direct tool/exit envelope immediately after `</think>` (handles `</think>` inside tool JSON too).
+  for (const closeIdx of closePositions) {
+    const before = trimmed.slice(0, closeIdx)
+    if (before.includes('<think')) break
+    const after = trimmed.slice(closeIdx + '</think>'.length).trim()
+    if (!after.startsWith('<tool_call>') && !after.startsWith('<tool_calls>') && !after.startsWith('<tool_response>') && !after.startsWith('<tool_result>')) {
+      continue
+    }
+    const parsedAfter = parseLenient(after, finish, { allowOrphanThinkClose: false })
+    if (parsedAfter.type === 'tool' || parsedAfter.type === 'exit') {
+      return { reasoning: cleanOrphanReasoning(before), rest: after, hasToolOrExit: true }
+    }
+  }
+
+  // Pass 1b: orphan `</think>` followed by short preamble + tool call (or legacy XML call).
+  for (const closeIdx of closePositions) {
+    const before = trimmed.slice(0, closeIdx)
+    if (before.includes('<think')) break
+    const after = trimmed.slice(closeIdx + '</think>'.length).trim()
+    if (after === '') continue
+    const parsedAfter = parseLenient(after, finish, { allowOrphanThinkClose: false })
+    if (parsedAfter.type === 'tool' || parsedAfter.type === 'exit') {
+      return { reasoning: cleanOrphanReasoning(before), rest: after, hasToolOrExit: true }
+    }
+  }
+
+  // Pass 2: final answer after orphan `</think>` (skip quoted / inline prose mentions).
+  const lastIdx = closePositions[closePositions.length - 1]!
+  const before = trimmed.slice(0, lastIdx)
+  if (before.includes('<think')) return undefined
+  const afterRaw = trimmed.slice(lastIdx + '</think>'.length)
+  const after = afterRaw.trim()
+  if (after === '') return undefined
+  const prevChar = before.slice(-1)
+  const nextChar = afterRaw[0] ?? ''
+  if (
+    (prevChar === '`' && nextChar === '`')
+    || (prevChar === '"' && nextChar === '"')
+    || (prevChar === "'" && nextChar === "'")
+    || (prevChar === ' ' && nextChar === ' ')
+  ) {
+    return undefined
+  }
+  return { reasoning: cleanOrphanReasoning(before), rest: after, hasToolOrExit: false }
+}
+
+/** Reasoning text of a leading think block, open or closed (and optionally an orphan `</think>` in adaptive mode). */
+export function extractThinking(text: string, options?: { readonly allowOrphanClose?: boolean }): string {
   const trimmed = text.trimStart()
-  if (!trimmed.startsWith('<think>')) return ''
-  const end = trimmed.indexOf('</think>')
-  return (end < 0 ? trimmed.slice(7) : trimmed.slice(7, end)).trim()
+  if (trimmed.startsWith('<think>')) {
+    const end = trimmed.indexOf('</think>')
+    return (end < 0 ? trimmed.slice(7) : trimmed.slice(7, end)).trim()
+  }
+  if (options?.allowOrphanClose === true) {
+    const orphan = splitOrphanThinkClose(trimmed)
+    if (orphan !== undefined) return orphan.reasoning
+  }
+  return ''
 }
 
 function envelopeContent(candidate: string, open: string, close: string): { content: string; closed: boolean } {
@@ -195,10 +274,16 @@ export interface ParseOptions {
    * shape error.
    */
   readonly strict?: boolean
+  /**
+   * Adaptive-thinking recovery (`thinking === 'auto'`): recover a valid tool
+   * call or final answer following an orphan closing `</think>` tag when the
+   * model omitted the opening `<think>`.
+   */
+  readonly allowOrphanThinkClose?: boolean
 }
 
 export function parseAction(value: string, finish: FinishReason, options: ParseOptions = {}): Action {
-  const action = parseLenient(value, finish)
+  const action = parseLenient(value, finish, { allowOrphanThinkClose: options.allowOrphanThinkClose === true })
   if (options.strict !== true) return action
   if ((action.type === 'tool' || action.type === 'exit') && action.repairs.length > 0) {
     return { type: 'error', kind: 'shape', message: `tool call needs repair: ${action.repairs.join(',')}` }
@@ -209,7 +294,25 @@ export function parseAction(value: string, finish: FinishReason, options: ParseO
   return action
 }
 
-function parseLenient(value: string, finish: FinishReason): Action {
+function parseLenient(
+  value: string,
+  finish: FinishReason,
+  options?: { readonly allowOrphanThinkClose?: boolean },
+): Action {
+  if (options?.allowOrphanThinkClose === true) {
+    const orphan = splitOrphanThinkClose(value, finish)
+    if (orphan !== undefined) {
+      if (orphan.hasToolOrExit) {
+        const inner = parseLenient(orphan.rest, finish, { allowOrphanThinkClose: false })
+        if (inner.type === 'tool' || inner.type === 'exit') {
+          return { ...inner, repairs: ['orphan_think_close_recovered', ...inner.repairs] }
+        }
+      } else if (finish !== 'length') {
+        const inner = parseLenient(orphan.rest, finish, { allowOrphanThinkClose: false })
+        if (inner.type === 'final') return inner
+      }
+    }
+  }
   const recovered = recoverPreamble(value, finish)
   if (recovered !== undefined) return recovered
   let candidate = stripLeadingThinkBlocks(value.trim())
@@ -280,9 +383,9 @@ export function thinkOpen(text: string): boolean {
 /** Final-answer clean-up: leftover think block, trailing role labels the stop did not catch. */
 export function cleanFinalText(text: string): string {
   let result = stripLeadingThinkBlocks(text.trim())
-  if (result.includes('</think>') && !result.includes('<think')) {
-    const afterOrphanClose = result.slice(result.lastIndexOf('</think>') + '</think>'.length).trim()
-    if (afterOrphanClose !== '') result = afterOrphanClose
+  const orphan = splitOrphanThinkClose(result)
+  if (orphan !== undefined && !orphan.hasToolOrExit) {
+    result = orphan.rest
   }
   const role = /\n\s*(?:User|System|Assistant|Tool)\s*[:：]/.exec(result)
   if (role) result = result.slice(0, role.index)
