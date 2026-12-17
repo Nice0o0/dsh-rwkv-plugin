@@ -16,9 +16,11 @@ import {
   type CallPair,
 } from './fold-pairs.ts'
 import type { HistoryItem } from './policy.ts'
+import { formatHistoryThink } from './prompt.ts'
 import { isWorklistTool, TODO_PLAN_TOOL } from './todo-state.ts'
 
 const MAX_SECOND_RECENT_PAIR_TOKENS = 2800
+const HARD_CAP_REASONING_MAX_TOKENS = 64
 export const INIT_NUDGE_COOLDOWN_STEPS = 4
 export const CHECKPOINT_NUDGE_COOLDOWN_STEPS = 3
 
@@ -433,6 +435,8 @@ export interface InPlaceWindowOptions {
   readonly keepRecentCount: number
   readonly exemptResultTokens: number
   readonly emptyThink: boolean
+  readonly historyThinkMaxTokens?: number
+  readonly omitEmptyHistoryThink?: boolean
   readonly pinUneditedRead?: boolean
   readonly cwd?: string
   readonly fullTok: readonly number[]
@@ -541,6 +545,10 @@ export function buildInPlaceFoldWindow(
   let archivedCount = 0
   const maskedCallIndices = new Set<number>()
   const clearedReasoning = new Set<number>()
+  const tightenedReasoning = new Map<number, { readonly text: string; readonly tok: number }>()
+  const tightenCap = opts.historyThinkMaxTokens !== undefined && opts.historyThinkMaxTokens > 0
+    ? Math.min(HARD_CAP_REASONING_MAX_TOKENS, opts.historyThinkMaxTokens)
+    : HARD_CAP_REASONING_MAX_TOKENS
   let lastStepFold: ContextFoldEvent | undefined
 
   const assembleInPlace = (endIndex: number, pairsSub: readonly CallPair[]): { items: HistoryItem[]; tokens: number } => {
@@ -572,6 +580,10 @@ export function buildInPlaceFoldWindow(
       } else if ((raw.kind === 'call' || raw.kind === 'assistant') && raw.reasoning && clearedReasoning.has(idx)) {
         items.push({ ...raw, reasoning: undefined })
         tokens += opts.bareTok[idx]!
+      } else if ((raw.kind === 'call' || raw.kind === 'assistant') && raw.reasoning && tightenedReasoning.has(idx)) {
+        const tight = tightenedReasoning.get(idx)!
+        items.push({ ...raw, reasoning: tight.text })
+        tokens += tight.tok
       } else {
         items.push(raw)
         tokens += opts.fullTok[idx]!
@@ -640,14 +652,28 @@ export function buildInPlaceFoldWindow(
       if (changed) cur = assembleInPlace(endAtK, pairsSub)
     }
     if (!opts.emptyThink && cur.tokens > opts.hardCap) {
+      // Pass 1 under hardCap: compact overlong past reasoning to <=64 tokens
+      // (preserving real head+tail reasoning, never fabricating empty `<think></think>` shells).
+      let tightChanged = false
       for (let idx = turnStart; idx < endAtK; idx++) {
         if (cur.tokens <= opts.hardCap) break
         const item = history[idx]!
-        if ((item.kind === 'call' || item.kind === 'assistant') && item.reasoning && !clearedReasoning.has(idx)) {
-          clearedReasoning.add(idx)
-          cur = assembleInPlace(endAtK, pairsSub)
+        if ((item.kind === 'call' || item.kind === 'assistant') && item.reasoning && !tightenedReasoning.has(idx) && !clearedReasoning.has(idx)) {
+          const compact = formatHistoryThink(item.reasoning, tightenCap)
+          const compactTok = countTokens(historyItemPromptBytes(
+            { ...item, reasoning: compact },
+            false,
+            opts.historyThinkMaxTokens,
+            opts.omitEmptyHistoryThink === true,
+          ))
+          if (compactTok < opts.fullTok[idx]!) {
+            tightenedReasoning.set(idx, { text: compact, tok: compactTok })
+            cur.tokens -= opts.fullTok[idx]! - compactTok
+            tightChanged = true
+          }
         }
       }
+      if (tightChanged) cur = assembleInPlace(endAtK, pairsSub)
     }
     if (cur.tokens > opts.hardCap) {
       // Before destructive Stage Archive deletes tool calls, mask >= exemptResultTokens
@@ -666,6 +692,22 @@ export function buildInPlaceFoldWindow(
       archivedCount++
       maskedCallIndices.delete(droppedPair.callIndex)
       cur = assembleInPlace(endAtK, pairsSub)
+    }
+    if (!opts.emptyThink && opts.omitEmptyHistoryThink === true && cur.tokens > opts.hardCap) {
+      // Last-resort hardCap relief when omitting empty think tags is enabled:
+      // drop reasoning cleanly without emitting `<think></think>`.
+      let clearedChanged = false
+      for (let idx = turnStart; idx < endAtK; idx++) {
+        if (cur.tokens <= opts.hardCap) break
+        const item = history[idx]!
+        if ((item.kind === 'call' || item.kind === 'assistant') && item.reasoning && !clearedReasoning.has(idx)) {
+          clearedReasoning.add(idx)
+          tightenedReasoning.delete(idx)
+          clearedChanged = true
+          cur = assembleInPlace(endAtK, pairsSub)
+        }
+      }
+      if (clearedChanged) cur = assembleInPlace(endAtK, pairsSub)
     }
     if (isLast) {
       const deltaArchived = archivedCount - archivedBefore

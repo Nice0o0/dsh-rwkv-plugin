@@ -28,6 +28,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
 import { resolveSampling } from '../src/core/defaults.ts'
 import { DEFAULT_HISTORY_EMPTY_THINK, DEFAULT_THINKING, isThinkingMode, THINKING_MODES } from '../src/core/thinking.ts'
+import { resolveWireProfile, wireProfileSha256, wireProfileToPluginConfig } from '../src/core/wire-profile.ts'
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -80,6 +81,8 @@ const { values, positionals } = parseArgs({
     'post-tool-reminder-mode': { type: 'string' },
     // Experiment only: JSON object of extra rwkv-llm config keys (e.g. taskContract, toolOverrides).
     'plugin-config': { type: 'string' },
+    // Named Wire Profile preset (e.g. 'v2-adaptive-eod', 'v2-adaptive-eod-hygiene', 'v1-legacy').
+    'wire-profile': { type: 'string' },
     // Multi-session daemon plugin path/URL: disables one-shot runner and serves JSON-RPC on stdio.
     daemon: { type: 'string' },
   },
@@ -128,7 +131,13 @@ const modelRows = [
   `  model: ${json(values.model)}`,
   `  contextWindow: ${Number(values['context-window'])}`,
 ]
-const extraPluginConfig = values['plugin-config'] ? JSON.parse(values['plugin-config']) as Record<string, unknown> : {}
+const profilePreset = values['wire-profile'] ? resolveWireProfile(values['wire-profile']) : undefined
+const profileDefaults = profilePreset ? wireProfileToPluginConfig(profilePreset) : {}
+const rawExtraPluginConfig = values['plugin-config'] ? JSON.parse(values['plugin-config']) as Record<string, unknown> : {}
+const extraPluginConfig: Record<string, unknown> = { ...profileDefaults, ...rawExtraPluginConfig }
+if (profilePreset !== undefined) {
+  process.stderr.write(`[headless] wire profile=${profilePreset.id} sha256=${wireProfileSha256(profilePreset)}\n`)
+}
 const resolvedEmptyThink = values['empty-think']
   ?? (typeof extraPluginConfig.historyEmptyThink === 'boolean' ? extraPluginConfig.historyEmptyThink : DEFAULT_HISTORY_EMPTY_THINK)
 modelRows.push(`  historyEmptyThink: ${resolvedEmptyThink}`)

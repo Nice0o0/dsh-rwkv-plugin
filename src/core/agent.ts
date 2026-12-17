@@ -502,6 +502,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
       historyEmptyThink: config.historyEmptyThink,
       ...(config.keepCompletedTurnReasoning === true ? { keepCompletedTurnReasoning: true } : {}),
       ...(config.historyThinkMaxTokens !== undefined && config.historyThinkMaxTokens > 0 ? { historyThinkMaxTokens: config.historyThinkMaxTokens } : {}),
+      ...(!config.historyEmptyThink && config.thinking === 'auto' ? { omitEmptyHistoryThink: true } : {}),
       ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
       ...config.worklist,
     })

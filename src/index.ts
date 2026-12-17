@@ -73,6 +73,8 @@ export interface Settings {
   compressRequest: boolean
   outputRepairs: boolean
   editMissGuard: boolean
+  tolerantEditHints: boolean
+  bashLogHygiene: boolean
   guards: boolean
   duplicateGateMode: 'epoch' | 'bounded' | 'adjacent' | 'off'
   postToolReminderMode: PostToolReminderMode
@@ -181,6 +183,10 @@ export const Config = z.object({
     .description('Fix near-miss output: parser repairs, tool name / argument aliases, scalar coercion, DSH value repairs, path repair. Off: exact protocol form only, arguments reach DSH as written.').volatile(),
   editMissGuard: z.boolean().default(false)
     .description('Re-ask once for an unchanged failed old_string in tolerant mode. Requires guards and output repairs.').volatile(),
+  tolerantEditHints: z.boolean().default(false)
+    .description('Opt-in pre-loop tolerant edit hygiene: unnumbered closest-region excerpts on misses, up to 3 +/-1-line unnumbered anchor snippets on multi-match ambiguities, and safe partial line-number prefix stripping.').volatile(),
+  bashLogHygiene: z.boolean().default(false)
+    .description('Opt-in bash log hygiene: strip ANSI escapes, collapse CR progress overwrites, and fold >=3 consecutive identical lines before the 3000-token result budget.').volatile(),
   guards: z.boolean().default(DEFAULT_HARNESS.guards)
     .description('Harness interventions: format re-asks, duplicate / failure gates, over-budget think close, answer-stage re-asks and fallbacks. Off: the model\'s output stands.').volatile(),
   duplicateGateMode: z.union(['epoch', 'bounded', 'adjacent', 'off']).default('bounded')
@@ -323,6 +329,7 @@ export function apply(ctx: Context, config: Config): void {
   applyResultBudget(ctx, {
     providers: () => config.providers,
     maxReadLines: () => maxReadLinesForEditMode(config.editMode.get()),
+    bashLogHygiene: () => config.bashLogHygiene.get(),
     log: message => console.log(`[rwkv-llm] ${message}`),
   })
   // Edit-mode host hooks (`tolerant` / `literal` + live `editMode` sync).
@@ -332,6 +339,7 @@ export function apply(ctx: Context, config: Config): void {
     editMode: () => config.editMode.get(),
     outputRepairs: () => config.outputRepairs.get(),
     guards: () => config.guards.get(),
+    editHints: () => config.tolerantEditHints.get(),
   })
   // Server model list and state list / upload / delete for the settings page, behind the /api
   // bridge's authentication (client-connection runs this waterfall only for

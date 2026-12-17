@@ -11,4 +11,5 @@ export {
   type RegionMatch,
   type RegionResult,
   type ResolvedTolerantEdit,
+  type TolerantResolveOptions,
 } from './edit-modes/tolerant.ts'

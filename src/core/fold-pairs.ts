@@ -31,12 +31,19 @@ export function historyItemPromptBytes(
   item: HistoryItem,
   historyEmptyThink = false,
   historyThinkMaxTokens?: number,
+  omitEmptyHistoryThink = false,
 ): string {
   switch (item.kind) {
     case 'call':
     case 'assistant': {
       const action = item.kind === 'call' ? recordToolCall(item.name, item.args) : collapseBlock(item.text)
-      const think = historyEmptyThink ? '' : formatHistoryThink(item.reasoning ?? '', historyThinkMaxTokens)
+      if (historyEmptyThink) {
+        return `Assistant: <think></think>${action}\n\n`
+      }
+      const think = formatHistoryThink(item.reasoning ?? '', historyThinkMaxTokens)
+      if (think === '' && omitEmptyHistoryThink) {
+        return `Assistant: ${action}\n\n`
+      }
       return `Assistant: <think>${think}</think>${action}\n\n`
     }
     case 'result':
@@ -50,9 +57,12 @@ export function itemsTokens(
   items: readonly HistoryItem[],
   historyEmptyThink = false,
   historyThinkMaxTokens?: number,
+  omitEmptyHistoryThink = false,
 ): number {
   let total = 0
-  for (const item of items) total += countTokens(historyItemPromptBytes(item, historyEmptyThink, historyThinkMaxTokens))
+  for (const item of items) {
+    total += countTokens(historyItemPromptBytes(item, historyEmptyThink, historyThinkMaxTokens, omitEmptyHistoryThink))
+  }
   return total
 }
 

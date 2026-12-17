@@ -13,6 +13,7 @@ export interface EditModeHostHooksOptions {
   readonly editMode: () => EditMode
   readonly outputRepairs: () => boolean
   readonly guards: () => boolean
+  readonly editHints?: () => boolean
 }
 
 export function installEditModeHooks(ctx: unknown, options: EditModeHostHooksOptions): void {
@@ -24,5 +25,6 @@ export function installEditModeHooks(ctx: unknown, options: EditModeHostHooksOpt
     outputRepairs: options.outputRepairs,
     syntaxGuard: options.guards,
     foldedReadGuard: options.guards,
+    ...(options.editHints === undefined ? {} : { editHints: options.editHints }),
   })
 }

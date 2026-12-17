@@ -260,7 +260,7 @@ export function gateToolCall(
       type: 'rejected',
       reason: 'unknown-tool',
       receipt: [
-        { role: 'assistant', text: recordToolCall(action.name, action.args) },
+        { role: 'assistant', text: recordToolCall(action.name, action.args), omitEmptyThink: true },
         { role: 'user', text: toolResponse(action.name, false, error) },
         { role: 'user', text: toolFailureReminder(action.name, error, false, tools) },
       ],
@@ -278,7 +278,7 @@ export function gateToolCall(
         type: 'rejected',
         reason: 'blocked',
         receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args) },
+          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
           { role: 'user', text: toolResponse(tool.name, false, NOOP_EDIT_REMINDER) },
           { role: 'user', text: NOOP_EDIT_REMINDER },
         ],
@@ -291,7 +291,7 @@ export function gateToolCall(
         type: 'rejected',
         reason: 'blocked',
         receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args) },
+          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
           { role: 'user', text: toolResponse(tool.name, false, msg) },
           { role: 'user', text: msg },
         ],
@@ -307,7 +307,7 @@ export function gateToolCall(
         type: 'rejected',
         reason: 'blocked',
         receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args) },
+          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
           { role: 'user', text: toolResponse(tool.name, false, NOOP_EDIT_REMINDER) },
           { role: 'user', text: NOOP_EDIT_REMINDER },
         ],
@@ -324,7 +324,7 @@ export function gateToolCall(
         type: 'rejected',
         reason: 'blocked',
         receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args) },
+          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
           { role: 'user', text: toolResponse(tool.name, false, msg) },
           { role: 'user', text: msg },
         ],
@@ -339,7 +339,7 @@ export function gateToolCall(
         type: 'rejected',
         reason: 'blocked',
         receipt: [
-          { role: 'assistant', text: recordToolCall(tool.name, args) },
+          { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
           { role: 'user', text: toolResponse(tool.name, false, msg) },
           { role: 'user', text: msg },
         ],
@@ -386,7 +386,7 @@ export function gateToolCall(
       type: 'rejected',
       reason: 'blocked',
       receipt: [
-        { role: 'assistant', text: recordToolCall(tool.name, args) },
+        { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
         { role: 'user', text: toolResponse(tool.name, false, error) },
         { role: 'user', text: toolFailureReminder(tool.name, error, true, tools) },
       ],
@@ -398,7 +398,7 @@ export function gateToolCall(
       type: 'rejected',
       reason: 'blocked',
       receipt: [
-        { role: 'assistant', text: recordToolCall(tool.name, args) },
+        { role: 'assistant', text: recordToolCall(tool.name, args), omitEmptyThink: true },
         { role: 'user', text: toolResponse(tool.name, false, error) },
         { role: 'user', text: toolFailureReminder(tool.name, error, true, tools) },
       ],

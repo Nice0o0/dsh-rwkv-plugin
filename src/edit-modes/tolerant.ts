@@ -54,6 +54,7 @@ export interface TolerantEditOptions {
   readonly outputRepairs: () => boolean
   readonly syntaxGuard: () => boolean
   readonly foldedReadGuard?: () => boolean
+  readonly editHints?: () => boolean
 }
 
 function errorResult(message: string): ToolResultLike {
@@ -183,8 +184,11 @@ export function applyTolerantEdit(ctx: unknown, options: TolerantEditOptions): v
       return next()
     }
 
+    const hints = options.editHints?.() === true
     const resolved = options.outputRepairs()
-      ? resolveTolerantEdit(before, args.old_string, args.new_string, target.displayPath)
+      ? resolveTolerantEdit(before, args.old_string, args.new_string, target.displayPath, hints
+        ? { cleanMissExcerpt: true, ambiguousAnchors: true, partialLineNumberStrip: true }
+        : undefined)
       : { kind: 'exact' as const }
 
     if (resolved.kind === 'refused') {

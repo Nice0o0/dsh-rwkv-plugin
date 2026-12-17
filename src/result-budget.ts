@@ -202,11 +202,55 @@ function urlOfExec(exec: ExecLike): string | undefined {
   return undefined
 }
 
+const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])/g
+const EXIT_CODE_LINE_RE = /^\[exit code: \d+\]$/
+const REPEATED_FOLD_MARKER_RE = /^  \[\.\.\. repeated \d+ more times\]$/
+
+/**
+ * Lossless/low-loss hygiene for noisy `bash` logs before RWKV token budgeting:
+ *   1. Strips ANSI CSI/OSC/SGR color and cursor escape sequences;
+ *   2. Collapses carriage-return (`\r`) progress-bar overwrites to the final frame per line;
+ *   3. Folds runs of >= 3 consecutive identical lines into the first line plus a
+ *      `  [... repeated N more times]` summary (preserving `[exit code: N]` and spill notices).
+ * Strictly idempotent.
+ */
+export function sanitizeBashLog(text: string): string {
+  if (text === '') return text
+  const stripped = text.replace(ANSI_ESCAPE_RE, '').replace(/\r\n/g, '\n')
+  const rawLines = stripped.split('\n').map(line => {
+    if (!line.includes('\r')) return line
+    const frames = line.split('\r').filter(part => part !== '')
+    return frames.length > 0 ? frames[frames.length - 1]! : ''
+  })
+  const out: string[] = []
+  let i = 0
+  while (i < rawLines.length) {
+    const line = rawLines[i]!
+    let j = i + 1
+    while (j < rawLines.length && rawLines[j] === line) j++
+    const run = j - i
+    if (run >= 3 && !EXIT_CODE_LINE_RE.test(line) && !REPEATED_FOLD_MARKER_RE.test(line) && !EXISTING_SPILL_RE.test(line)) {
+      if (line.trim() === '') {
+        out.push('')
+      } else {
+        out.push(line)
+        out.push(`  [... repeated ${run - 1} more times]`)
+      }
+    } else {
+      for (let k = i; k < j; k++) out.push(rawLines[k]!)
+    }
+    i = j
+  }
+  return out.join('\n')
+}
+
 export interface ResultBudgetOptions {
   /** Provider ids whose sessions get the budget (the RWKV plugin's routes, or the teacher's). */
   readonly providers: () => readonly string[]
   readonly budget?: number
   readonly maxReadLines?: () => number | undefined
+  /** Opt-in: strip ANSI codes and fold consecutive duplicate lines in `bash` outputs before budgeting. */
+  readonly bashLogHygiene?: () => boolean
   readonly log?: (message: string) => void
 }
 
@@ -225,7 +269,10 @@ export function applyResultBudget(ctx: unknown, options: ResultBudgetOptions): v
     if (provider === undefined || !options.providers().includes(provider)) return decision
     const content = decision.content ?? result.content
     if (!content.every(block => block.type === 'text')) return decision
-    const text = content.map(block => block.text ?? '').join('')
+    const rawText = content.map(block => block.text ?? '').join('')
+    const text = exec.name === 'bash' && options.bashLogHygiene?.() === true
+      ? sanitizeBashLog(rawText)
+      : rawText
     // Successful-frame bytes: for a failed result the wire says "error" instead
     // of "result", a token or two either way.
     const wrap: Wrap = body => toolResponse(exec.name, true, body)
@@ -240,20 +287,20 @@ export function applyResultBudget(ctx: unknown, options: ResultBudgetOptions): v
     const isWebFetch = exec.name === 'web_fetch' || exec.name === 'webfetch'
     const overBudget = countTokens(wrap(text)) > budget
     if (!overBudget && (!isWebFetch || text.trim() === '' || EXISTING_SPILL_RE.test(text))) {
-      return decision
+      return text === rawText ? decision : { ...decision, kind: 'accept', content: [{ type: 'text', text }] }
     }
     const store = context.get('spillStore') as SpillStoreLike | undefined
     const owner = sessionIdOfExec(exec)
     if (store === undefined || owner === undefined) {
       options.log?.(`result budget: no spill store or session for ${exec.name}; keeping the inline content`)
-      return decision
+      return text === rawText ? decision : { ...decision, kind: 'accept', content: [{ type: 'text', text }] }
     }
     const suggestedName = isWebFetch ? webFetchSuggestedName(urlOfExec(exec)) : `${exec.name}.txt`
     const ref = await store.saveText({
       owner: { sessionId: owner },
       source: { kind: 'tool', toolName: exec.name, callId: exec.callId, label: 'result' },
       suggestedName,
-      content: text,
+      content: rawText,
     })
     if (!overBudget) {
       const withFooter = `${text}\n\n(Full formatted result stored at: ${ref.locator}.)`

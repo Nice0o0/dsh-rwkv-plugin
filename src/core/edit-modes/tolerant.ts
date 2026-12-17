@@ -58,6 +58,15 @@ export type RegionResult =
   | { readonly kind: 'ambiguous'; readonly level: MatchLevel; readonly lines: readonly number[] }
   | { readonly kind: 'none'; readonly closest?: { readonly firstLine: number; readonly lastLine: number; readonly similarity: number } }
 
+export interface TolerantResolveOptions {
+  /** Omit `N: ` line-number prefixes in unmatched closest-region refusal excerpts. */
+  readonly cleanMissExcerpt?: boolean
+  /** Append up to 3 `±1`-line unnumbered anchor snippets on multi-match ambiguities. */
+  readonly ambiguousAnchors?: boolean
+  /** Safely strip monotonically increasing `N: ` prefixes even when only part of the lines carry them. */
+  readonly partialLineNumberStrip?: boolean
+}
+
 export type ResolvedTolerantEdit =
   | { readonly kind: 'exact' }
   | { readonly kind: 'repaired'; readonly oldString: string; readonly newString: string; readonly note: string }
@@ -385,6 +394,23 @@ const lineAt = (content: string, offset: number): number => content.slice(0, off
 const numberedExcerpt = (content: string, first: number, last: number): string =>
   content.split('\n').slice(first - 1, last).map((line, i) => `${first + i}: ${line}`).join('\n')
 
+const rawExcerpt = (content: string, first: number, last: number): string =>
+  content.split('\n').slice(first - 1, last).join('\n')
+
+function formatAmbiguousAnchors(content: string, hitLines: readonly number[], maxSnippets = 3): string {
+  const lines = content.split('\n')
+  const total = lines.length
+  const snippets: string[] = []
+  for (const ln of hitLines.slice(0, maxSnippets)) {
+    const from = Math.max(1, ln - 1)
+    const to = Math.min(total, ln + 1)
+    snippets.push(`--- around lines ${from}-${to} ---\n${lines.slice(from - 1, to).join('\n')}`)
+  }
+  return snippets.length > 0
+    ? `\nDistinct matches (verbatim, without line numbers):\n${snippets.join('\n')}`
+    : ''
+}
+
 function isSingleIndentedLine(oldText: string, newText: string): boolean {
   const old = toLF(oldText)
   const body = old.endsWith('\n') ? old.slice(0, -1) : old
@@ -402,6 +428,45 @@ function stripLineNumberPrefixes(text: string): string {
   return text.split('\n').map(line => (line === '' ? '' : line.replace(/^\s*\d+: ?/, ''))).join('\n')
 }
 
+const PARTIAL_LINE_NUM_RE = /^\s*(\d+): (.*)$/
+
+/**
+ * Safely detect and strip copied `N: ` line-number prefixes when only a subset
+ * of lines carry them (e.g., line 1 copied with `12: ` while subsequent lines
+ * were typed without prefixes). Strictly verifies monotonic in-range line
+ * numbers so numeric YAML/dict keys are never stripped accidentally.
+ */
+function stripPartialLineNumberPrefixesSafe(
+  text: string,
+  totalLines: number,
+): { readonly stripped: string; readonly minLine: number; readonly maxLine: number } | undefined {
+  const lines = text.split('\n')
+  const numbered: { readonly row: number; readonly num: number }[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const m = PARTIAL_LINE_NUM_RE.exec(lines[i]!)
+    if (!m) continue
+    const num = Number(m[1])
+    if (!Number.isInteger(num) || num < 1 || num > totalLines) return undefined
+    numbered.push({ row: i, num })
+  }
+  if (numbered.length === 0) return undefined
+  for (let k = 1; k < numbered.length; k++) {
+    const prev = numbered[k - 1]!
+    const cur = numbered[k]!
+    // Strictly increasing and compatible with row offset (allowing omitted blank lines).
+    if (cur.num <= prev.num || cur.num - prev.num < cur.row - prev.row) return undefined
+  }
+  const stripped = lines.map(line => {
+    const m = PARTIAL_LINE_NUM_RE.exec(line)
+    return m ? m[2]! : line
+  }).join('\n')
+  return {
+    stripped,
+    minLine: numbered[0]!.num,
+    maxLine: numbered[numbered.length - 1]!.num,
+  }
+}
+
 /**
  * Resolve a single `{ oldString, newString }` edit against `rawContent`,
  * preserving CRLF when present. Exact unique matches return `{ kind: 'exact' }`.
@@ -411,6 +476,7 @@ export function resolveTolerantEdit(
   oldString: string,
   newString: string,
   displayPath: string,
+  options?: TolerantResolveOptions,
 ): ResolvedTolerantEdit {
   if (oldString === '') return { kind: 'exact' }
   const eol = rawContent.includes('\r\n') ? '\r\n' : '\n'
@@ -448,10 +514,11 @@ export function resolveTolerantEdit(
         pos = content.indexOf(oldLF, pos + Math.max(1, oldLF.length))
       }
       const shown = hitLines.slice(0, 8).join(', ')
+      const anchors = options?.ambiguousAnchors === true ? formatAmbiguousAnchors(content, hitLines) : ''
       return {
         kind: 'refused',
         message: `Could not apply edit in ${displayPath}: old_string matched multiple places (lines ${shown}${hitLines.length > 8 ? ', ...' : ''}). `
-          + 'Include surrounding lines in old_string so it matches uniquely, or set replace_all: true if every occurrence should change.',
+          + `Include surrounding lines in old_string so it matches uniquely, or set replace_all: true if every occurrence should change.${anchors}`,
       }
     }
     return eol === '\r\n' && (!oldString.includes('\r\n') || (newString.includes('\n') && !newString.includes('\r\n')))
@@ -489,6 +556,41 @@ export function resolveTolerantEdit(
           oldString: restoreEol(effectiveOldLF),
           newString: restoreEol(effectiveNewLF),
           note: `Matched the edit at line ${lineAt(content, strippedAt)} of ${displayPath} after stripping line-number prefixes.`,
+        }
+      }
+    }
+  } else if (options?.partialLineNumberStrip === true && !content.includes(oldLF)) {
+    const totalLines = content.split('\n').length
+    const partialOld = stripPartialLineNumberPrefixesSafe(oldLF, totalLines)
+    if (partialOld !== undefined && partialOld.stripped.trim() !== '') {
+      const candidateNew = stripPartialLineNumberPrefixesSafe(newLF, totalLines)?.stripped ?? newLF
+      const strippedAt = content.indexOf(partialOld.stripped)
+      if (strippedAt >= 0 && content.indexOf(partialOld.stripped, strippedAt + 1) < 0) {
+        const hitLine = lineAt(content, strippedAt)
+        if (hitLine >= partialOld.minLine - 5 && hitLine <= partialOld.maxLine + 5) {
+          if (partialOld.stripped === candidateNew) {
+            return {
+              kind: 'refused',
+              message: `Could not apply edit in ${displayPath}: old_string and new_string are identical after stripping line-number prefixes.`,
+            }
+          }
+          return {
+            kind: 'repaired',
+            oldString: restoreEol(partialOld.stripped),
+            newString: restoreEol(candidateNew),
+            note: `Matched the edit at line ${hitLine} of ${displayPath} after stripping partial line-number prefixes.`,
+          }
+        }
+      } else {
+        const candidateRegion = findRegion(content, partialOld.stripped)
+        if (
+          candidateRegion.kind === 'match'
+          && candidateRegion.match.lastLine >= partialOld.minLine - 5
+          && candidateRegion.match.firstLine <= partialOld.maxLine + 5
+        ) {
+          effectiveOldLF = partialOld.stripped
+          effectiveNewLF = candidateNew
+          strippedPrefixes = true
         }
       }
     }
@@ -535,10 +637,11 @@ export function resolveTolerantEdit(
   }
 
   if (result.kind === 'ambiguous') {
+    const anchors = options?.ambiguousAnchors === true ? formatAmbiguousAnchors(content, result.lines) : ''
     return {
       kind: 'refused',
       message: `Could not apply edit in ${displayPath}: when ${LEVEL_TEXT[result.level]}, old_string matches ${result.lines.length} places `
-        + `(lines ${result.lines.slice(0, 8).join(', ')}). Include more surrounding lines so it matches uniquely.`,
+        + `(lines ${result.lines.slice(0, 8).join(', ')}). Include more surrounding lines so it matches uniquely.${anchors}`,
     }
   }
 
@@ -548,9 +651,15 @@ export function resolveTolerantEdit(
     const totalLines = content.split('\n').length
     const ctxFirst = Math.max(1, firstLine - 2)
     const ctxLast = Math.min(totalLines, lastLine + 2)
-    message += ` The closest text is lines ${firstLine}-${lastLine} (${Math.round(score * 100)}% similar). `
-      + `Current file around lines ${ctxFirst}-${ctxLast} (verify these are the intended lines before editing):\n`
-      + numberedExcerpt(content, ctxFirst, ctxLast)
+    if (options?.cleanMissExcerpt === true) {
+      message += ` The closest text is lines ${firstLine}-${lastLine} (${Math.round(score * 100)}% similar). `
+        + `Current file lines ${ctxFirst}-${ctxLast} (verbatim, without line numbers; verify these are the intended lines before editing):\n`
+        + rawExcerpt(content, ctxFirst, ctxLast)
+    } else {
+      message += ` The closest text is lines ${firstLine}-${lastLine} (${Math.round(score * 100)}% similar). `
+        + `Current file around lines ${ctxFirst}-${ctxLast} (verify these are the intended lines before editing):\n`
+        + numberedExcerpt(content, ctxFirst, ctxLast)
+    }
   } else {
     message += ` Nothing similar was found; read ${displayPath} first to inspect its current content.`
   }
