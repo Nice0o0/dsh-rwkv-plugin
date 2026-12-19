@@ -21,7 +21,8 @@ import type { RelayOptions } from './core/relay.ts'
 import { buildCatalog, type ToolMode, type ToolNames, type ToolOverride } from './core/tools.ts'
 import type { WorklistOptions } from './core/worklist.ts'
 import { setFoldedUnreadPaths } from './folded-read-guard.ts'
-import { historyFromMessages, systemText } from './history.ts'
+import { streamAuxiliary } from './auxiliary.ts'
+import { historyFromMessages } from './history.ts'
 import { liveWire } from './live-wire.ts'
 import type { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
 import { runtimeCwd } from './paths.ts'
@@ -104,6 +105,11 @@ function llmError(error: unknown): LlmError {
   }
   const message = error instanceof Error ? error.message : String(error)
   return llmErrorWithCode(`rwkv: ${message || 'request failed'}`, 'PROVIDER_NETWORK_ERROR')
+}
+
+function requestFailure(error: unknown, signal?: AbortSignal): StreamChunk {
+  if (!signal?.aborted && !(error instanceof Error && error.name === 'AbortError')) throw llmError(error)
+  return { type: 'finish', reason: { kind: 'aborted', failure: { message: 'rwkv: request aborted', code: 'ABORTED' } } }
 }
 
 export class RwkvAdapter extends LlmAdapter {
@@ -191,8 +197,23 @@ export class RwkvAdapter extends LlmAdapter {
     return client
   }
 
-  async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+  async *stream(options: GenerateOptions<string>): AsyncIterable<StreamChunk> {
     const config = this.model(options.model)
+    const sessionId = options.sessionId === undefined ? undefined : String(options.sessionId)
+    const location = this.settings.traces
+    const writeLine = (fields: TraceRecord | Record<string, unknown>) => {
+      const record = { at: new Date().toISOString(), model: config.id, purpose: options.purpose, ...fields } as TraceRecord
+      appendSessionTrace(sessionId, location, record)
+    }
+    if (options.purpose !== undefined) {
+      try {
+        const { sampling, answerMaxTokens } = this.settings.harness
+        yield* streamAuxiliary(options, { generator: this.client(config), sampling, answerMaxTokens, trace: writeLine })
+      } catch (error) {
+        yield requestFailure(error, options.signal)
+      }
+      return
+    }
     if (options.stop !== undefined && options.stop.length > 0) {
       throw new LlmError('rwkv: custom stop sequences are not supported; the harness owns the RWKV stops', 'UNSUPPORTED_OPTION')
     }
@@ -221,10 +242,7 @@ export class RwkvAdapter extends LlmAdapter {
       names,
       dropTimeContext: this.settings.currentDate === true,
     })
-    // One-shot instructions precede any system messages supplied by the host.
-    const systemHead = options.purpose !== undefined
-      ? [options.system, systemText(options.messages)].filter(Boolean).join('\n\n')
-      : names === 'dsh' ? rwkvSystemHead(options.model) : undefined
+    const systemHead = names === 'dsh' ? rwkvSystemHead(options.model) : undefined
 
     const queue: StreamChunk[] = []
     let wake: (() => void) | undefined
@@ -268,14 +286,8 @@ export class RwkvAdapter extends LlmAdapter {
       streamedText += text
       push({ type: 'text-delta', index: textIndex, text })
     }
-    const sessionId = options.sessionId === undefined ? undefined : String(options.sessionId)
     const cwd = runtimeCwd(history)
     const missGuard = this.settings.missGuard
-    const location = this.settings.traces
-    const writeLine = (fields: Record<string, unknown>) => {
-      const record = { at: new Date().toISOString(), model: config.id, purpose: options.purpose, ...fields } as TraceRecord
-      appendSessionTrace(sessionId, location, record)
-    }
     const writeTrace = (trace: GenerationTrace) => writeLine({ ...trace })
 
     let settled = false
@@ -306,7 +318,7 @@ export class RwkvAdapter extends LlmAdapter {
             attempts++
           },
           trace: writeTrace,
-          ...(sessionId !== undefined && options.purpose === undefined ? {
+          ...(sessionId !== undefined ? {
             wireStart: info => liveWire.start(sessionId, { model: config.id, ...info }),
             wireDelta: delta => liveWire.delta(sessionId, delta),
             wireEnd: info => liveWire.finish(sessionId, info),
@@ -336,14 +348,11 @@ export class RwkvAdapter extends LlmAdapter {
     } catch (error) {
       if (reasoningOpen) yield { type: 'block-end', index: 0, block: { type: 'reasoning', text: reasoning } }
       if (textOpen) yield { type: 'block-end', index: textIndex, block: { type: 'text', text: streamedText } }
-      if (options.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
-        yield { type: 'finish', reason: { kind: 'aborted', failure: { message: 'rwkv: request aborted', code: 'ABORTED' } } }
-        return
-      }
-      throw llmError(error)
+      yield requestFailure(error, options.signal)
+      return
     }
     setFoldedUnreadPaths(sessionId, step.foldedUnread ?? [])
-    if (sessionId !== undefined && step.foldEvent !== undefined && options.purpose === undefined) {
+    if (sessionId !== undefined && step.foldEvent !== undefined) {
       this.settings.onFoldEvent?.(sessionId, step.foldEvent)
     }
     // Authoritative block settlement: close any optimistically opened blocks with

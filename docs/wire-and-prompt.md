@@ -22,7 +22,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 
 - **固定系统头**：直接固定在 [src/core/dsh-prompt.ts](../src/core/dsh-prompt.ts) 的 `RWKV_SYSTEM_HEAD_TEMPLATE` 中（仅 `{{model}}` 按配置模型 id 替换）：DeepSeek Harness 身份句、persona（`You are a coding agent powered by …`）、`@` 路径说明、`bash` 的 exit code、`read`、`write`、`edit`（读后再改）、`glob`、`grep`、`web_search`、`web_fetch`。内置工具的描述与压平参数同样固定在 `PINNED_DSH_TOOL_TEXT`。使用 DSH 工具名的主对话不读取 DSH 原生 system prompt，DSH 升级或措辞/工具 schema 变化不影响 RWKV 提示词；要改这份文本必须按三边一致原则重生训练数据并对齐评测 commit。
 - **`dshSystemSections` 仅用于历史兼容**：旧 trace 记录的是 DSH 原始 system prompt，导出历史数据时仍用它按段首匹配裁掉未挂载的 10 段（`apply_patch`、`job`、`goal`、`schedule`、`workflow`、subagent 两段、`present`、DSH checkout、Web GUI）；新主对话使用固定系统头。
-- **辅助请求**带有 `purpose`，例如生成标题、自动审查和压缩历史。它们按顺序保留 `options.system` 和消息中的有效系统段，随后追加 RWKV 协议。两者都为空时使用通用协议头。
+- **辅助请求**由 [src/auxiliary.ts](../src/auxiliary.ts) 单独处理。以下 Agent 协议只适用于未设置 `purpose` 的主对话。
 - **动作协议**（`src/core/prompt.ts`）：要求每步只输出一个 `<工具调用开始>{"name":"TOOL_NAME","arguments":{...}}<工具调用结束>`，否则直接用普通文本回答；禁止混写解释与工具调用、禁止 Markdown 代码围栏与角色标签、禁止编造文件内容，并在 `<思考结束>` 后紧接动作。
 - **`promptJSON` 不转义 `< > &`**：Go 端曾将 `< > &` 转义为 `\u003c` 等导致代码/HTML 翻倍并触发复读，插件仅转义 `U+2028`/`U+2029`。
 
@@ -123,3 +123,21 @@ node scripts/trace-stats.ts ~/.dsh/sessions/*/*/rwkv-trace.jsonl
 ```
 
 - **导出 JSONL 字段**：每行含 `records`（含重问与附带请求）、`text`（末次生成完整文本，按设置保留或清空历史思考）、`textWithThinks`（回填历史真实思考版本，记录完整时生成）、`stats`（兜底统计）。
+
+
+## DSH 辅助请求
+
+适配器在构造 Agent 工具目录和折叠历史之前，按 `purpose` 分流。DSH 0.2.2-rc.3 有前三类，本地 DSH `39163dd30f` 还提供时间线报告。具体是否调用取决于宿主配置，插件的 headless 脚本默认禁用标题生成。
+
+| 请求 | 宿主需要的内容 | 插件处理 |
+|---|---|---|
+| `session-title` | 标题文本 | 保留语言及格式要求，按标题预算生成 |
+| `compaction` | 会话摘要 | 保留历史文本、工具调用和结果及末尾摘要指令。随请求附带的工具定义不开放执行 |
+| `auto-review` | 单个 JSON 文本块 | 保留审查策略及零温度。由宿主校验，不修补决策，不写插件轨迹 |
+| `timeline-report` | 结构化时间线 | 支持会话快照和子报告汇总，格式重试由宿主控制 |
+
+每次调用先放置 `options.system` 和生效中的系统段，再按顺序渲染消息。沿用 RWKV 对话分隔和空行清理，省略历史推理，附件用占位符。无固定 Agent 头、工具选择提示、任务合同或强制思考前缀。新用途默认也只返回文本，若未来宿主需要可执行工具须另行适配。
+
+每次只发一个推理请求，生成上限取宿主 `maxTokens` 与插件 `answerMaxTokens` 的较小值，宿主未指定时用后者。推理与正文共用预算。生成完成后去掉开头的思考块，正文作为单个文本块返回。截断返回 `max-tokens`，取消返回 `aborted`，不追加续写、协议重试或兜底回答。主对话的分阶段预算保持原样。
+
+会话 ID 用于路由和区分轨迹。辅助调用不读写 Relay 卡片、防盲改列表、编辑失败记录或主对话实时面板，不执行 Auto-fold。长摘要须由宿主提供适合模型窗口的输入，插件不自行裁掉历史。
