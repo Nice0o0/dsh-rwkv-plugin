@@ -14,14 +14,14 @@ import { IRWKVClient } from './backend/irwkv.ts'
 import { LightningClient } from './backend/lightning.ts'
 import { decideStep, type GenerationTrace, type HarnessConfig } from './core/agent.ts'
 import type { EditMode } from './core/defaults.ts'
-import { dshSystemSections } from './core/dsh-prompt.ts'
+import { rwkvSystemHead } from './core/dsh-prompt.ts'
 import { currentDateLine, type ThinkingMode } from './core/prompt.ts'
 import { THINKING_SPEC } from './core/thinking.ts'
 import type { RelayOptions } from './core/relay.ts'
 import { buildCatalog, type ToolMode, type ToolNames, type ToolOverride } from './core/tools.ts'
 import type { WorklistOptions } from './core/worklist.ts'
 import { setFoldedUnreadPaths } from './folded-read-guard.ts'
-import { historyFromMessages, systemText } from './history.ts'
+import { historyFromMessages } from './history.ts'
 import { liveWire } from './live-wire.ts'
 import type { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
 import { repairToolPaths, runtimeCwd } from './paths.ts'
@@ -221,7 +221,7 @@ export class RwkvAdapter extends LlmAdapter {
       names,
       dropTimeContext: this.settings.currentDate === true,
     })
-    const systemHead = names === 'dsh' ? dshSystemSections(options.system ?? systemText(options.messages)) : undefined
+    const systemHead = names === 'dsh' ? rwkvSystemHead(options.model) : undefined
 
     const queue: StreamChunk[] = []
     let wake: (() => void) | undefined

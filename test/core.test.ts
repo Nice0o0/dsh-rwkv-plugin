@@ -6,7 +6,7 @@ import { LoopGuard, splitAtStop, v1Root } from '../src/backend/generator.ts'
 import { capServerStops } from '../src/backend/irwkv.ts'
 import { decideStep, DEFAULT_HARNESS, type HarnessConfig } from '../src/core/agent.ts'
 import { parseAction } from '../src/core/parse.ts'
-import { dshSystemSections } from '../src/core/dsh-prompt.ts'
+import { dshSystemSections, rwkvSystemHead, RWKV_SYSTEM_HEAD_TEMPLATE } from '../src/core/dsh-prompt.ts'
 import { analyzeTurn, isMutatingCall, toolFailureReminder, transcriptEntries, POST_TOOL_REMINDER_THINK, type HistoryItem } from '../src/core/policy.ts'
 import { currentDateLine, promptJSON, recordToolCall, renderPrompt, systemPrompt, toolResponse } from '../src/core/prompt.ts'
 import { historyFromMessages, systemText } from '../src/history.ts'
@@ -438,6 +438,23 @@ test('Standard system prompt keeps its 11 sections for the RWKV Agent tools and 
   assert.ok(prompt.startsWith('You are an AI agent powered by DeepSeek Harness.\n\nYou are a coding agent'))
   assert.ok(prompt.includes('Choose one action:') && prompt.includes('<tools>[\n{"name":"bash"'))
   assert.ok(!prompt.includes('read_file') && !prompt.includes('local-first'))
+})
+
+test('RWKV system head is pinned in the plugin, independent of DSH prompt changes', () => {
+  const standard = readFileSync(new URL('./fixtures/dsh-standard-system-prompt.txt', import.meta.url), 'utf8')
+  const kept = dshSystemSections(standard).split('\n\n')
+  // The pinned template equals the exact 11-section text the RWKV corpus was trained against.
+  assert.equal(rwkvSystemHead('deepseek-v4-flash'), kept.join('\n\n'))
+  assert.equal(RWKV_SYSTEM_HEAD_TEMPLATE.includes('deepseek-v4-flash'), false)
+  assert.equal(RWKV_SYSTEM_HEAD_TEMPLATE.includes('{{model}}'), true)
+  // Only the configured model id changes; newer DSH-only sections never enter the head.
+  const head = rwkvSystemHead('rwkv7-g1l-13.3b')
+  assert.ok(head.includes('You are a coding agent powered by the rwkv7-g1l-13.3b model.'))
+  for (const gone of ['apply_patch', 'job_output', 'concurrency limit', 'absolute/path', 'DeepSeek Harness implementation checkout', 'Web GUI']) {
+    assert.ok(!head.includes(gone), gone)
+  }
+  const prompt = systemPrompt(dshTools, 'full', undefined, head)
+  assert.ok(prompt.startsWith('You are an AI agent powered by DeepSeek Harness.\n\nYou are a coding agent powered by the rwkv7-g1l-13.3b model.'))
 })
 
 test('RWKV Agent catalog keeps DSH names and arguments; trained names and keys still resolve', () => {

@@ -11,17 +11,17 @@
 
 ### System 块构成（约 1331 token）
 
-RWKV 看到的 `System:` 块由三部分组成（按 DSH Standard 快照以 `rwkv-tokenizer-go` 计数，因模型名与 `bash` 参数不同略有浮动）：
+RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数，因模型名与 `bash` 参数不同略有浮动）：
 
 | 部分 | 内容 | token |
 |---|---|---|
-| DSH 系统提示词 | Standard 提示词 21 段中保留的 11 段 | 336 |
+| 固定系统头 | 插件内嵌的 11 段 RWKV 提示词 | 336 |
 | 动作协议 | 怎样调用工具、怎样直接回答 | 约 164 |
 | 工具清单 | 8 个工具的名字、描述、压平参数 | 831 |
 | **合计** | | **1331** |
 
-- **保留的 11 段**：DeepSeek Harness 身份句、persona（`You are a coding agent powered by …`）、`@` 路径说明、`bash` 的 exit code、`read`、`write`、`edit`（读后再改）、`glob`、`grep`、`web_search`、`web_fetch`。
-- **删掉的 10 段**（共省约 1045 token）：`apply_patch`、后台 `job`、`goal`、`schedule`、`workflow`、subagent 并行委派、subagent 共享文件、`present`、DSH 源码 checkout 路径、Web GUI。其中后两段全局注册，由 [src/core/dsh-prompt.ts](../src/core/dsh-prompt.ts) 按段首匹配裁剪；DSH 改措辞时需同步更新。
+- **固定系统头**：直接固定在 [src/core/dsh-prompt.ts](../src/core/dsh-prompt.ts) 的 `RWKV_SYSTEM_HEAD_TEMPLATE` 中（仅 `{{model}}` 按配置模型 id 替换）：DeepSeek Harness 身份句、persona（`You are a coding agent powered by …`）、`@` 路径说明、`bash` 的 exit code、`read`、`write`、`edit`（读后再改）、`glob`、`grep`、`web_search`、`web_fetch`。运行时不读取 DSH 原生 system prompt，DSH 升级或措辞变化不影响 RWKV 提示词；要改这份文本必须按三边一致原则重生训练数据并对齐评测 commit。
+- **`dshSystemSections` 仅用于历史兼容**：旧 trace 记录的是 DSH 原始 system prompt，导出历史数据时仍用它按段首匹配裁掉未挂载的 10 段（`apply_patch`、`job`、`goal`、`schedule`、`workflow`、subagent 两段、`present`、DSH checkout、Web GUI）；新运行直接使用固定系统头。
 - **动作协议**（`src/core/prompt.ts`）：要求每步只输出一个 `<工具调用开始>{"name":"TOOL_NAME","arguments":{...}}<工具调用结束>`，否则直接用普通文本回答；禁止混写解释与工具调用、禁止 Markdown 代码围栏与角色标签、禁止编造文件内容，并在 `<思考结束>` 后紧接动作。
 - **`promptJSON` 不转义 `< > &`**：Go 端曾将 `< > &` 转义为 `\u003c` 等导致代码/HTML 翻倍并触发复读，插件仅转义 `U+2028`/`U+2029`。
 
