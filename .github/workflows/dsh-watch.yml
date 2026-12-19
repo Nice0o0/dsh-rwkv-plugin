@@ -1,0 +1,42 @@
+name: DSH compatibility
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  schedule:
+    - cron: '17 1 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test .github/ci/watch-dsh.test.mjs
+      - run: node .github/ci/watch-dsh.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+  notify:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: dsh-issue
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test .github/ci/watch-dsh.test.mjs
+      - run: node .github/ci/watch-dsh.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTIFY: 'true'
