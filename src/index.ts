@@ -180,7 +180,7 @@ export const Config = z.object({
   compressRequest: z.boolean().default(DEFAULT_COMPRESS_REQUEST)
     .description('Compress rwkv_lightning /v1/batch/completions JSON bodies >= 4 KB with gzip (level 1); requires a gateway or backend supporting gzip request decompression.').volatile(),
   outputRepairs: z.boolean().default(DEFAULT_HARNESS.outputRepairs)
-    .description('Fix near-miss output: parser repairs, tool name / argument aliases, scalar coercion, DSH value repairs, path repair. Off: exact protocol form only, arguments reach DSH as written.').volatile(),
+    .description('Fix near-miss output: parser repairs, tool name / argument aliases, scalar coercion, and DSH value repairs. Off: exact protocol form only, arguments reach DSH as written.').volatile(),
   editMissGuard: z.boolean().default(false)
     .description('Re-ask once for an unchanged failed old_string in tolerant mode. Requires guards and output repairs.').volatile(),
   tolerantEditHints: z.boolean().default(false)

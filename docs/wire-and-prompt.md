@@ -28,7 +28,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 
 ### 运行时上下文、工具清单与日期行
 
-- **运行时上下文 5 留 2**（约 64 token，作为用户消息后的附注）：仅保留 `working-directory:current`（路径修复也依赖它）和 `sandbox:policy`；删去 `approval:policy`、`harness:source`、`app:web-surface`。额外约束可写在设置的 `taskContract` 中，附于 System 块末尾。
+- **运行时上下文 5 留 2**（约 64 token，作为用户消息后的附注）：仅保留 `working-directory:current`和 `sandbox:policy`；删去 `approval:policy`、`harness:source`、`app:web-surface`。额外约束可写在设置的 `taskContract` 中，附于 System 块末尾。
 - **8 个基础工具**（`bash`、`read`、`write`、`edit`/`edit_lines`、`glob`、`grep`、`web_search`、`web_fetch`；开启 `worklist` 时追加 `todo_plan`/`todo_update`）：参数不走完整 JSON Schema，而是压平成一行占位说明（如 `{"file_path":"Path to read, …","offset":"optional number"}`）。`bash` 在 Windows 预设中禁用。
 - **未挂载的 Standard 能力**：`AGENTS.md`（`agent-instructions`）、`time-context`、`apply_patch`、`read_image`、后台 `job`、`schedule`、`goal`、`skill`、`plan`、`ask_user_question`、`subagent`/`workflow`、`present`、插件管理与 DSH 内置压缩。
 - **当前日期行**（`currentDate`，设置默认开）：System 块末尾写 `Current date: YYYY-MM-DD (Zone, UTC+XX:XX).`，天级变化不破前缀缓存；开启时 `time-context` 不进历史，关闭时以 `Current time: <时间戳>.` 备注出现。`headless` 默认关闭（可传 `--current-date` 打开）以与训练数据对齐。
@@ -82,7 +82,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 
 ### 工具调用检查（`gateToolCall`）
 
-调用交给 DSH 前，由 [src/core/agent.ts](../src/core/agent.ts) 执行 7 项检查（另含 [src/paths.ts](../src/paths.ts) 路径修复）：
+调用交给 DSH 前，由 [src/core/agent.ts](../src/core/agent.ts) 执行 7 项检查：
 
 1. **工具名纠正**：精确 → 忽略大小写 → 别名（`str_replace` → `edit`、`shell` → `bash`、`ls` → `glob`）与训练名（`read_file`/`write_file`/`edit_file`/`list_files`/`search_text`）自动映射；未知工具回传失败提示。
 2. **参数名纠正**：`path` → `file_path`、`old_text` → `old_string`、`query` → `pattern`、`start_line`/`end_line` → `offset`/`limit`；`web_search` 单串包成 `queries` 数组；`bash` 缺 `description` 时取命令首行补齐。
@@ -91,7 +91,8 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 5. **重复失败调用**：与此前失败调用相同且期间无新成功结果时，直接强制收尾。
 6. **连续失败封禁**：同一工具连续失败 `2` 次（`maxConsecutiveFailures`）后拒绝再调，建议换工具或直接作答（`read` 失败会提示先 `glob`/`grep`）。
 7. **拦截上限**：单次请求内被拦超过 `3` 次，强制收尾。
-- **路径修复（`src/paths.ts`）**：针对 G1 抄写工作目录漏最后一级目录的问题，仅在原路径不存在且补齐后路径存在时修正。
+
+插件按原路径调用文件工具，包括读取 DSH 临时文件。即使开启 `outputRepairs`，插件也不会根据工作目录、同名文件或系统临时目录重定向目标。旧轨迹中的 `path_repaired` 标记仍可查看。
 
 ### 格式重问与强制收尾（5 层保底）
 
@@ -109,7 +110,7 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 
 | 开关 | 覆盖范围 | 关闭后行为 |
 |---|---|---|
-| **修正模型输出**（`outputRepairs`） | 格式修复、工具/参数名与数值宽松、DSH 参数修复（`glob` 补 pattern、`read` offset 0→1 等）、路径修复 | 仅认标准 `<工具调用开始>{"name":…,"arguments":{…}}<工具调用结束>` 与精确工具名，其余直接报格式错误或未知工具 |
+| **修正模型输出**（`outputRepairs`） | 格式修复、工具/参数名与数值宽松、DSH 参数修复（`glob` 补 pattern、`read` offset 0→1 等） | 仅认标准 `<工具调用开始>{"name":…,"arguments":{…}}<工具调用结束>` 与精确工具名，其余直接报格式错误或未知工具 |
 | **插件修复**（`guards`） | 思考写满补闭合、重复拦截、连续失败封禁、格式重问、收尾重问/预填/salvage/兜底总结 | 解析不了的原样作为回答交 DSH（`via: raw`），不重问不拦截 |
 
 ### 原始合格率与轨迹排查

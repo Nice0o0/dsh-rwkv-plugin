@@ -360,61 +360,6 @@ test('closeout after unparseable output runs a valid tool call; a policy closeou
   assert.match(generator.prompts[3]!, /Tool execution is complete and tools are now unavailable/)
 })
 
-test('file paths missing the last workspace component are repaired only when the repair exists', async () => {
-  const { mkdtempSync, mkdirSync, writeFileSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const { repairToolPaths, runtimeCwd } = await import('../src/paths.ts')
-  const root = mkdtempSync(join(tmpdir(), 'rwkv-paths-'))
-  const cwd = join(root, 'task', 'ws')
-  mkdirSync(cwd, { recursive: true })
-  writeFileSync(join(cwd, 'a.py'), 'x = 1\n')
-  const history: HistoryItem[] = [{ kind: 'note', text: `Current working directory: "${cwd}".` }]
-  assert.equal(runtimeCwd(history), cwd)
-  // Dropped "ws": repaired. A wrong directory with the right file name: repaired.
-  assert.deepEqual(repairToolPaths('read', { file_path: join(root, 'task', 'a.py') }, cwd), { file_path: join(cwd, 'a.py') })
-  assert.deepEqual(repairToolPaths('edit', { file_path: '/workspace2/a.py', old_string: 'x' }, cwd), { file_path: join(cwd, 'a.py'), old_string: 'x' })
-  // An existing directory (the parent) is a real path: left alone.
-  const parent = { pattern: '*', path: join(root, 'task') }
-  assert.equal(repairToolPaths('glob', parent, cwd), parent)
-  // Ghost workspace prefixes (/home/user/project, /workspace, /home/agent, /app) repair nested relative paths too.
-  mkdirSync(join(cwd, 'nested'), { recursive: true })
-  writeFileSync(join(cwd, 'nested', 'mod.py'), 'y = 2\n')
-  assert.deepEqual(repairToolPaths('read', { file_path: '/home/user/project/nested/mod.py' }, cwd), { file_path: join(cwd, 'nested', 'mod.py') })
-  assert.deepEqual(repairToolPaths('edit', { file_path: '/workspace/nested/mod.py', old_string: 'y' }, cwd), { file_path: join(cwd, 'nested', 'mod.py'), old_string: 'y' })
-  assert.deepEqual(repairToolPaths('grep', { pattern: 'y', path: '/home/agent' }, cwd), { pattern: 'y', path: cwd })
-  // Correct, relative, new-file and non-file-tool arguments pass through unchanged.
-  const ok = { file_path: join(cwd, 'a.py') }
-  assert.equal(repairToolPaths('read', ok, cwd), ok)
-  const fresh = { file_path: join(root, 'task', 'new.py'), content: '' }
-  assert.equal(repairToolPaths('write', fresh, cwd), fresh)
-  const rel = { file_path: 'a.py' }
-  assert.equal(repairToolPaths('edit', rel, cwd), rel)
-  const cmd = { command: `cat ${join(root, 'task', 'a.py')}` }
-  assert.equal(repairToolPaths('bash', cmd, cwd), cmd)
-
-  // macOS spill-path self-healing: /tmp/dsh-spill-... or mangled tmpdir prefix -> real OS tmpdir.
-  const fakeTmp = mkdtempSync(join(tmpdir(), 'rwkv-spill-tmp-'))
-  const spillRel = join('dsh-spill-16QuoN', 'session-ee9a1a8e3135', '7c7b309ed761-web_fetch.txt')
-  const spillReal = join(fakeTmp, spillRel)
-  mkdirSync(join(fakeTmp, 'dsh-spill-16QuoN', 'session-ee9a1a8e3135'), { recursive: true })
-  writeFileSync(spillReal, 'JSON-RPC 2.0\n')
-  assert.deepEqual(
-    repairToolPaths('read', { file_path: `/tmp/${spillRel}` }, cwd, fakeTmp),
-    { file_path: spillReal },
-  )
-  assert.deepEqual(
-    repairToolPaths('grep', { pattern: 'error', path: `/tmp/${spillRel}` }, cwd, fakeTmp),
-    { pattern: 'error', path: spillReal },
-  )
-  assert.deepEqual(
-    repairToolPaths('read', { file_path: `/var/folders/qd/wrong/T/DSH-spill-16QuoN/session-ee9a1a8e3135/7c7b309ed761-web_fetch.txt` }, undefined, fakeTmp),
-    { file_path: spillReal },
-  )
-  const missingSpill = { file_path: '/tmp/dsh-spill-missing/session-x/nope.txt' }
-  assert.equal(repairToolPaths('read', missingSpill, cwd, fakeTmp), missingSpill)
-})
-
 // ── RWKV Agent preset (toolNames: dsh) ─────────────────────────────────────
 
 const dshSchemas = JSON.parse(readFileSync(new URL('./fixtures/dsh-tool-schemas.json', import.meta.url), 'utf8')) as DshToolSchema[]

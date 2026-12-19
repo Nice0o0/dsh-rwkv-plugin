@@ -67,8 +67,8 @@ interface ActiveSystemSection {
 }
 
 /**
- * Runtime-context sections shown to RWKV: the working directory (path repair
- * reads it too) and the file sandbox policy. Approval policy, the DSH checkout
+ * Runtime-context sections shown to RWKV: the working directory
+ * and the file sandbox policy. Approval policy, the DSH checkout
  * and the Web GUI URL are dropped.
  */
 export const RUNTIME_CONTEXT_KEPT: readonly string[] = ['working-directory:current', 'sandbox:policy']

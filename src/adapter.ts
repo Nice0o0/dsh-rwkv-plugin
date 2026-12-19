@@ -24,7 +24,7 @@ import { setFoldedUnreadPaths } from './folded-read-guard.ts'
 import { historyFromMessages, systemText } from './history.ts'
 import { liveWire } from './live-wire.ts'
 import type { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
-import { repairToolPaths, runtimeCwd } from './paths.ts'
+import { runtimeCwd } from './paths.ts'
 import { RelayCardStore } from './relay-store.ts'
 import { buildExcludedTools } from './session-setup.ts'
 import {
@@ -298,7 +298,7 @@ export class RwkvAdapter extends LlmAdapter {
         },
         hooks: {
           ...sessionId && missGuard ? {
-            unchangedEditMiss: args => missGuard.unchanged(sessionId, repairToolPaths('edit', args, cwd), cwd, options.signal),
+            unchangedEditMiss: args => missGuard.unchanged(sessionId, args, cwd, options.signal),
           } : {},
           ...THINKING_SPEC[harness.thinking].emitsReasoning ? { reasoning: reasoningDelta } : {},
           text: textDelta,
@@ -356,7 +356,6 @@ export class RwkvAdapter extends LlmAdapter {
       nextIndex = Math.max(nextIndex, 1)
     }
     const { decision } = step
-    const repairs = decision.type === 'tool' ? [...decision.repairs] : []
     let handed: { args: Record<string, unknown>; changes: ArgumentChange[] } | undefined
     const emitUnstreamedReasoning = async function* (): AsyncIterable<StreamChunk> {
       if (reasoningEmitted || !step.reasoning) return
@@ -394,12 +393,10 @@ export class RwkvAdapter extends LlmAdapter {
       const index = nextIndex++
       const id = brandString<ToolCallId>(`call_${randomUUID().replace(/-/g, '').slice(0, 24)}`)
       const dshArgs = decision.tool.toDsh(decision.args)
-      const pathed = harness.outputRepairs ? repairToolPaths(decision.tool.dshName, dshArgs, cwd) : dshArgs
-      if (pathed !== dshArgs) repairs.push('path_repaired')
-      const argumentsText = JSON.stringify(pathed)
+      const argumentsText = JSON.stringify(dshArgs)
       handed = {
-        args: clipArguments(pathed),
-        changes: [...argumentChanges(decision.rawArgs, decision.args), ...argumentChanges(dshArgs, pathed)].map(change => ({
+        args: clipArguments(dshArgs),
+        changes: argumentChanges(decision.rawArgs, decision.args).map(change => ({
           ...change,
           ...'before' in change ? { before: clipArguments({ value: change.before }, 200).value } : {},
           ...'after' in change ? { after: clipArguments({ value: change.after }, 200).value } : {},
@@ -412,7 +409,7 @@ export class RwkvAdapter extends LlmAdapter {
     writeLine({
       stage: 'step',
       decision: decision.type === 'tool' ? `tool ${decision.tool.dshName}` : `final ${decision.via}`,
-      repairs,
+      repairs: decision.type === 'tool' ? decision.repairs : [],
       ...handed ? { args: handed.args, changes: handed.changes } : {},
       generations: step.generations,
       attempts,

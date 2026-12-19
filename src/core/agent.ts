@@ -118,7 +118,7 @@ export interface HarnessConfig {
   readonly dateLine?: string
   /**
    * Fixes applied to the model's output: parser near-miss repairs, tool name
-   * and argument aliases, scalar coercion, DSH value repairs, path repair.
+   * and argument aliases, scalar coercion, and DSH value repairs.
    */
   readonly outputRepairs: boolean
   /**
