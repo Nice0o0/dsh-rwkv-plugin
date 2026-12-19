@@ -134,6 +134,22 @@ const DEFAULT_RECORD_TOKEN_LOGPROBS = RECORD_TOKEN_LOGPROBS_ENV === '1'
   || RECORD_TOKEN_LOGPROBS_ENV === 'yes'
   || RECORD_TOKEN_LOGPROBS_ENV === 'on'
 
+// DSH clones volatile fields, then serializes the form again for the client.
+// The second pass loses transform callbacks. Send only the declarative fields
+// and keep resolveSampling on the host for profile writes and headless loads.
+const SamplingFields = z.object({
+  temperature: z.number().default(DEFAULT_HARNESS.sampling.temperature),
+  topK: z.natural().default(DEFAULT_HARNESS.sampling.topK),
+  topP: z.number().default(DEFAULT_HARNESS.sampling.topP),
+  presencePenalty: z.number().default(DEFAULT_HARNESS.sampling.presencePenalty),
+  frequencyPenalty: z.number().default(DEFAULT_HARNESS.sampling.frequencyPenalty),
+  penaltyDecay: z.number().default(DEFAULT_HARNESS.sampling.penaltyDecay),
+})
+const samplingDescription = 'Partial override of the agent-fast sampling preset (T 0.35, topK 65536, topP 0.85, presence 0.5, frequency 0.2, decay 0.996). Omitted fields keep the preset value; invalid values (T <= 0, topP outside (0,1], ...) are rejected with a clear error. Applies to headless/eval --plugin-config JSON too.'
+const SamplingConfig = z.transform(SamplingFields, resolveSampling).default({}).description(samplingDescription).volatile()
+const SamplingForm = SamplingFields.description(samplingDescription).volatile()
+Object.defineProperty(SamplingConfig, 'toJSON', { value: () => SamplingForm.toJSON() })
+
 export const Config = z.object({
   providers: z.array(z.string()).default(['rwkv']).description('Provider routes this adapter serves.'),
   models: z.array(Model).default([]).volatile(),
@@ -150,19 +166,7 @@ export const Config = z.object({
   protocolRetries: z.natural().default(DEFAULT_HARNESS.protocolRetries).volatile(),
   decisionMaxTokens: z.natural().default(DEFAULT_HARNESS.decisionMaxTokens).volatile(),
   answerMaxTokens: z.natural().default(DEFAULT_HARNESS.answerMaxTokens).volatile(),
-  // Partial override of the agent-fast preset; resolveSampling() fills the
-  // omitted fields and rejects unusable values at config-load time with a
-  // field-level message (also what a --plugin-config JSON goes through).
-  sampling: z.transform(z.object({
-    temperature: z.number().default(DEFAULT_HARNESS.sampling.temperature),
-    topK: z.natural().default(DEFAULT_HARNESS.sampling.topK),
-    topP: z.number().default(DEFAULT_HARNESS.sampling.topP),
-    presencePenalty: z.number().default(DEFAULT_HARNESS.sampling.presencePenalty),
-    frequencyPenalty: z.number().default(DEFAULT_HARNESS.sampling.frequencyPenalty),
-    penaltyDecay: z.number().default(DEFAULT_HARNESS.sampling.penaltyDecay),
-  }), resolveSampling)
-    .default({})
-    .description('Partial override of the agent-fast sampling preset (T 0.35, topK 65536, topP 0.85, presence 0.5, frequency 0.2, decay 0.996). Omitted fields keep the preset value; invalid values (T <= 0, topP outside (0,1], ...) are rejected with a clear error. Applies to headless/eval --plugin-config JSON too.').volatile(),
+  sampling: SamplingConfig,
   taskContract: z.string().default('').description('Appended to the RWKV system prompt as "Task-specific contract".').volatile(),
   toolMode: z.union(['mapped', 'passthrough']).default('mapped')
     .description('mapped: only DSH tools with an RWKV-trained counterpart (read/write/edit/glob/grep/bash/web); passthrough: all offered tools.').volatile(),

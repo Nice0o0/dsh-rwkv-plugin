@@ -6,6 +6,7 @@ import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import Schema from '@deepseek-ai/schemastery'
 import { LightningClient } from '../src/backend/lightning.ts'
 import { finishCompletion, readCompletionStream } from '../src/backend/stream.ts'
 import { IRWKVClient } from '../src/backend/irwkv.ts'
@@ -37,8 +38,6 @@ function sendJson(response: import('node:http').ServerResponse, value: unknown):
 // ---------------------------------------------------------------------------
 
 test('resolveSampling: no override returns the untouched agent-fast preset', () => {
-  // Values must equal the preset exactly; the resolver builds a fresh object so
-  // it can double as a closure-free schemastery transform callback.
   assert.deepEqual(resolveSampling(), AGENT_FAST_SAMPLING)
   assert.deepEqual(resolveSampling(null), AGENT_FAST_SAMPLING)
   assert.deepEqual(resolveSampling({}), AGENT_FAST_SAMPLING)
@@ -78,6 +77,17 @@ test('plugin config schema: partial sampling merges, defaults stay the agent-fas
   assert.deepEqual(defaults.sampling.get(), AGENT_FAST_SAMPLING)
   assert.equal(defaults.recordTokenLogprobs.get(), false)
   assert.equal(Config({ recordTokenLogprobs: true }).recordTokenLogprobs.get(), true)
+})
+
+test('sampling survives both DSH volatile form and client settings serialization', () => {
+  const field = Config.dict!.sampling!
+  const form = new Schema(field.toJSON())
+  delete form.meta.volatile
+  const wire = JSON.parse(JSON.stringify(Schema.object({ sampling: form }).toJSON()))
+  const client = new Schema(wire)
+  const sampling = Config({ sampling: { topP: 0.7 } }).sampling.get()
+  assert.deepEqual(client({ sampling }), { sampling })
+  assert.equal(JSON.stringify(wire).includes('"callback"'), false)
 })
 
 test('plugin config schema rejects invalid sampling at load time with a field-level error', () => {

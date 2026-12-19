@@ -39,21 +39,9 @@ export interface SamplingOverrides {
  * readable message instead of silently producing an unusable generation.
  * No override returns the preset values unchanged (byte-identical defaults for
  * every existing caller).
- *
- * IMPORTANT: this function is also used as a schemastery `transform` callback
- * for the plugin config schema. Schemastery serializes such a callback with
- * `Function#toString` and the settings form rehydrates it with `new Function`,
- * so the body must stay closure-free: no module-scope constants or helpers.
  */
 export function resolveSampling(overrides?: SamplingOverrides | null): SamplingDefaults {
-  const preset = {
-    temperature: 0.35,
-    topK: 65536,
-    topP: 0.85,
-    presencePenalty: 0.5,
-    frequencyPenalty: 0.2,
-    penaltyDecay: 0.996,
-  }
+  const preset = { ...AGENT_FAST_SAMPLING }
   const error = (message: string): Error => new Error(`invalid sampling config: ${message}`)
   if (overrides === undefined || overrides === null) return preset
   if (typeof overrides !== 'object' || Array.isArray(overrides)) {
