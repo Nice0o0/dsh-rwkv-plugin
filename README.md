@@ -4,7 +4,7 @@
 
 ## 快速安装与开发命令
 
-> 需要 DSH **0.2.2-alpha.3+**（源码编译与联调细节见 [INSTALL.md](INSTALL.md)）。
+> 需要 DSH **0.2.2-alpha.3+**（已在 **0.3.0-rc.4** 与 0.2.2-rc.3 上验证；源码编译与联调细节见 [INSTALL.md](INSTALL.md)）。
 
 - **DSH 桌面端安装（npm，推荐）**：侧栏**插件 → 添加插件**，填入 `dsh-rwkv-plugin`，安装后启用；在**设置 → RWKV Agent** 添加后端地址与模型即可。（如需跟踪最新提交，也可填 `github:No-22-Github/dsh-rwkv-plugin`。）
 - **DSH CLI 安装**：`pnpm dsh plugin --profile web add dsh-rwkv-plugin`

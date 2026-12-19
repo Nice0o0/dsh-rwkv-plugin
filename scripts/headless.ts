@@ -298,8 +298,8 @@ writeFileSync(join(profileDir, 'cordis.patch.yml'), [
     : []),
   '- id: session-title-llm',
   '  disabled: true',
-  // The headless profile has no agent-presets service, so the plugin's preset
-  // and its rwkv_agent delegate tool cannot activate there; say so up front.
+  // Older headless profiles have no agent-presets service, so the plugin's
+  // preset and its rwkv_agent delegate tool cannot activate there; say so up front.
   ...(values.installed ? ['- id: preset-rwkv', '  disabled: true', '- id: tool-rwkv-agent', '  disabled: true'] : []),
   '- id: agent-default-model',
   "  name: '@deepseek-ai/dsh-agent-default-model'",

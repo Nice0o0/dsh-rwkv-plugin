@@ -40,7 +40,7 @@
   },
   "engines": {
     "node": ">=24.9.0",
-    "dsh": ">=0.2.2-alpha.3 <0.3.0"
+    "dsh": ">=0.2.2-alpha.3 <0.4.0"
   },
   "dsh": {
     "bundle": {
@@ -58,6 +58,7 @@
     "@deepseek-ai/dsh-brand": "*",
     "@deepseek-ai/dsh-llm": "*",
     "@deepseek-ai/dsh-session": "*",
+    "@deepseek-ai/dsh-session-store": "*",
     "@deepseek-ai/dsh-tools": "*",
     "@deepseek-ai/schemastery": "*"
   },
@@ -69,6 +70,10 @@
     "./package.json": "./package.json"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "@types/react": "~19.3.0",
+    "@types/react-dom": "~19.3.0",
+    "esbuild": "^0.28.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   }
 }

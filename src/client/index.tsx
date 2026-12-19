@@ -14,7 +14,7 @@ import { mountStyles } from './styles.ts'
 /** Profile row id of the provider plugin, i.e. the settings namespace it is served under. */
 export const NAMESPACE = 'rwkv-llm'
 
-export const inject = ['slots', 'configForms', 'remote']
+export const inject = ['slots', 'configForms', 'remote', 'remote.settings']
 
 interface ClientServices {
   remote?: {

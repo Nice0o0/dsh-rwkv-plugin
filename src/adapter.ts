@@ -84,13 +84,26 @@ export interface AdapterSettings {
   readonly log?: (message: string) => void
 }
 
+/**
+ * Build an LlmError carrying a provider-owned code. DSH 0.3 narrowed the
+ * constructor type to built-in codes and exposes `LlmError.fromFailure` for
+ * arbitrary provider codes; older DSH accepts a string constructor code.
+ */
+function llmErrorWithCode(message: string, code: string, options?: { status?: number }): LlmError {
+  const factory = (LlmError as unknown as {
+    fromFailure?: (failure: { message: string; code: string; status?: number }, options?: ErrorOptions) => LlmError
+  }).fromFailure
+  if (typeof factory === 'function') return factory.call(LlmError, { message, code, ...options })
+  return new LlmError(message, code as never, options)
+}
+
 function llmError(error: unknown): LlmError {
   if (error instanceof LlmError) return error
   if (error instanceof BackendError) {
-    return new LlmError(`rwkv: ${error.message}`, error.code, error.status === undefined ? undefined : { status: error.status })
+    return llmErrorWithCode(`rwkv: ${error.message}`, error.code, error.status === undefined ? undefined : { status: error.status })
   }
   const message = error instanceof Error ? error.message : String(error)
-  return new LlmError(`rwkv: ${message || 'request failed'}`, 'PROVIDER_NETWORK_ERROR')
+  return llmErrorWithCode(`rwkv: ${message || 'request failed'}`, 'PROVIDER_NETWORK_ERROR')
 }
 
 export class RwkvAdapter extends LlmAdapter {
@@ -140,7 +153,7 @@ export class RwkvAdapter extends LlmAdapter {
     const models = this.settings.models
     const config = id === DEFAULT_MODEL_ID && !models.some(model => model.id === id) ? models[0] : models.find(model => model.id === id)
     if (config === undefined) {
-      throw new LlmError(`rwkv: unknown model "${id}"; configured: ${this.settings.models.map(model => model.id).join(', ') || 'none'}`, 'MODEL_NOT_FOUND')
+      throw llmErrorWithCode(`rwkv: unknown model "${id}"; configured: ${this.settings.models.map(model => model.id).join(', ') || 'none'}`, 'MODEL_NOT_FOUND')
     }
     return config
   }
@@ -153,7 +166,7 @@ export class RwkvAdapter extends LlmAdapter {
     const adapterId = config.adapterId ?? config.adapter?.id
     if (config.backend === 'irwkv') {
       if (config.stateId || adapterId) {
-        throw new LlmError(`rwkv: model "${config.id}" sets adapter/stateId, which iRWKV does not support`, 'INVALID_MODEL_CONFIG')
+        throw llmErrorWithCode(`rwkv: model "${config.id}" sets adapter/stateId, which iRWKV does not support`, 'INVALID_MODEL_CONFIG')
       }
       client = new IRWKVClient({
         baseURL: config.baseURL,

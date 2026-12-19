@@ -4,8 +4,8 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context, Volatile } from '@deepseek-ai/cordis'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 import z from '@deepseek-ai/schemastery'
+import { appendPluginRecord } from './session-records.ts'
 import { RwkvAdapter, type AdapterSettings, type ModelConfig } from './adapter.ts'
 import { DEFAULT_HARNESS, type PostToolReminderMode } from './core/agent.ts'
 import {

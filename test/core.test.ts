@@ -9,7 +9,7 @@ import { parseAction } from '../src/core/parse.ts'
 import { dshSystemSections } from '../src/core/dsh-prompt.ts'
 import { analyzeTurn, isMutatingCall, toolFailureReminder, transcriptEntries, POST_TOOL_REMINDER_THINK, type HistoryItem } from '../src/core/policy.ts'
 import { currentDateLine, promptJSON, recordToolCall, renderPrompt, systemPrompt, toolResponse } from '../src/core/prompt.ts'
-import { historyFromMessages } from '../src/history.ts'
+import { historyFromMessages, systemText } from '../src/history.ts'
 import { runtimeCwd } from '../src/paths.ts'
 import { buildCatalog, coerceArguments, normalizeArguments, repairNativeValues, resolveTool, type DshToolSchema, type WireTool } from '../src/core/tools.ts'
 import { countTokens } from '../src/tokenizer.ts'
@@ -515,6 +515,75 @@ test('DSH time-context readings become a timestamp note, never the task', () => 
   const state = analyzeTurn(history)
   assert.equal(state.task, '帮我查一下 iPhone 最新的型号')
   assert.equal(state.successKeys.size, 1)
+})
+
+test('system prompt: DSH 0.3 section messages fold to the baseline blank-line prompt', () => {
+  // DSH 0.3 sends the first prompt as one trimmed block per section with
+  // source.sections metadata, then later section deltas/retirements.
+  const first = {
+    role: 'system',
+    content: [{ type: 'text', text: 'Second section.' }, { type: 'text', text: 'First section.' }],
+    source: {
+      kind: 'system-prompt',
+      sections: [
+        { name: 'second', state: 'active', order: 20, contentIndex: 0 },
+        { name: 'first', state: 'active', order: 10, contentIndex: 1 },
+      ],
+    },
+  }
+  assert.equal(systemText([first] as never), 'First section.\n\nSecond section.')
+  const update = {
+    role: 'system',
+    content: [
+      { type: 'text', text: 'The following replaces the earlier instructions from first.' },
+      { type: 'text', text: 'First section, updated.' },
+      { type: 'text', text: 'The second section is retired.' },
+    ],
+    source: {
+      kind: 'system-prompt',
+      sections: [
+        { name: 'first', state: 'active', order: 10, contentIndex: 1, noticeIndex: [0] },
+        { name: 'second', state: 'retired', noticeIndex: [2] },
+      ],
+    },
+  }
+  assert.equal(systemText([first, update] as never), 'First section, updated.')
+  const reset = {
+    role: 'system',
+    content: [{ type: 'text', text: 'Only section.' }],
+    source: {
+      kind: 'system-prompt',
+      reset: true,
+      sections: [{ name: 'only', state: 'active', order: 1, contentIndex: 0 }],
+    },
+  }
+  assert.equal(systemText([first, update, reset] as never), 'Only section.')
+  // Older DSH sends one whole-prompt message without source.sections.
+  assert.equal(systemText([{ role: 'system', content: [{ type: 'text', text: 'A\n\nB' }] }] as never), 'A\n\nB')
+})
+
+test('time-context: DSH 0.3 wraps the message text but sections keep the raw reading', () => {
+  const reading = 'Time sampled while preparing turn 1, step 1: 2026-11-06T15:45:09+08:00[Asia/Shanghai]\n'
+    + 'Browser time zone for this request: Asia/Shanghai. Interpret otherwise-unqualified dates and times in this zone.\n'
+    + 'Elapsed since the preceding model-visible message: unavailable.'
+  const messages = [
+    { role: 'user', content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } },
+    {
+      role: 'user',
+      content: [{ type: 'text', text: `<system-reminder>\n${reading}\n</system-reminder>` }],
+      source: { kind: 'time-context', form: 'snapshot', sections: [{ name: 'time-context', text: reading }] },
+    },
+  ] as never
+  assert.deepEqual(historyFromMessages(messages, [], { includeDeveloper: false, names: 'dsh' }), [
+    { kind: 'user', text: 'hi' },
+    { kind: 'note', text: 'Current time: 2026-11-06T15:45:09+08:00[Asia/Shanghai].' },
+  ])
+})
+
+test('plugin record helpers resolve on both DSH 0.2 and 0.3 layouts', async () => {
+  const records = await import('../src/session-records.ts')
+  assert.equal(typeof records.appendPluginRecord, 'function')
+  assert.equal(typeof records.pluginRecordOf, 'function')
 })
 
 test('date line: day precision, zone and UTC offset, last line of the system prompt', async () => {

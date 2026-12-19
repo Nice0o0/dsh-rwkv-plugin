@@ -14,6 +14,10 @@ link schemastery vendor/schemastery
 link dsh-brand packages/util/brand
 link dsh-llm packages/llm/llm
 link dsh-session packages/core/session
+# DSH >=0.2.3-alpha.3 splits the session service out of dsh-session.
+if [[ -d "$DSH_ROOT/packages/core/session-store" ]]; then
+  link dsh-session-store packages/core/session-store
+fi
 link dsh-tools packages/core/tools
 
 react_pkg="$(ls -d "$DSH_ROOT"/node_modules/.pnpm/react@*/node_modules/react 2>/dev/null | tail -1 || true)"

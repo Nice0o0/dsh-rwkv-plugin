@@ -5,8 +5,8 @@
 // enforcing `folded-read-guard` when earlier `read` outputs were folded out.
 
 import { resolve } from 'node:path'
-import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { addSeen, type SeenLines } from '../core/edit-modes/shared.ts'
+import { appendPluginRecord, pluginRecordOf } from '../session-records.ts'
 import { ensureExecWorkingDir, sessionIdOfExec, type AgentLike } from '../dsh-host.ts'
 import { READ_SHOWN_EVENT } from '../result-budget.ts'
 import { foldedUnreadErrorMessage, isFoldedUnreadPath } from './folded-read-guard.ts'

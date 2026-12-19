@@ -17,8 +17,8 @@
 // TodoPanel renders live progress without modifying `deepseek-harness`.
 
 import type { Context } from '@deepseek-ai/cordis'
-import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
 import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
+import { appendPluginRecord, pluginRecordOf } from './session-records.ts'
 import {
   applyTodoPlan,
   applyTodoUpdate,
