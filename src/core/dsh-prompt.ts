@@ -58,6 +58,86 @@ export function rwkvSystemHead(model = 'rwkv'): string {
   return RWKV_SYSTEM_HEAD_TEMPLATE.replace('{{model}}', () => model)
 }
 
+/**
+ * Pinned model-visible text for the built-in DSH-named tools: description and
+ * flattened argument placeholders, byte-identical to the RWKV training corpus.
+ * Live RWKV and teacher runs use these instead of DSH's current tool schemas.
+ */
+export interface PinnedToolText {
+  readonly description: string
+  readonly arguments: Readonly<Record<string, string>>
+}
+
+export const PINNED_DSH_TOOL_TEXT: Readonly<Record<string, PinnedToolText>> = {
+  bash: {
+    description: 'Execute a bash command (`bash -c`) and return its stdout/stderr. Each call runs in a fresh shell; pass `workdir` instead of using `cd`. Managed `$DSH_*` variables expose current harness environment facts. Long output is truncated to its tail; the full output is saved to a file whose path is reported when available. Provide `description` before `command` in the arguments. Before any delete or move, verify that the resolved absolute target path is the intended one; never run it against a computed path you have not checked. An unset variable expands to an empty string, so guard variables in such paths with `${VAR:?}`. Commands may run under a file sandbox; a blocked file operation is reported as `[sandbox: file access denied under <mode> mode]`, a policy denial: do not retry another way.',
+    arguments: {
+      description: 'Clear, concise description of what this command does in active voice, 5-10 wo...',
+      command: 'The bash command to execute',
+      timeoutMs: 'optional number',
+      workdir: 'optional Working directory for this command',
+      run_in_background: 'optional boolean',
+      sandbox_permissions: 'optional workspace-write|danger-full-access',
+      justification: 'optional Required with sandbox_permissions: one sentence for the user explaining why t...',
+    },
+  },
+  edit: {
+    description: 'Edit an existing UTF-8 text file by replacing literal text.',
+    arguments: {
+      file_path: 'Path to edit, resolved by the filesystem backend',
+      old_string: 'Literal text to replace',
+      new_string: 'Literal replacement text',
+      replace_all: 'optional boolean',
+      sandbox_permissions: 'optional workspace-write|danger-full-access',
+      justification: 'optional Required with sandbox_permissions: one sentence for the user explaining why t...',
+    },
+  },
+  glob: {
+    description: 'Find files, not directories, whose paths match a glob pattern, including hidden and ignored files. Returns up to 100 paths in modification-time order; a larger result keeps the first paths and reports where the complete list was saved.',
+    arguments: {
+      pattern: 'Glob pattern to match file paths against (e.g',
+      path: 'optional Directory to search in',
+    },
+  },
+  grep: {
+    description: 'Search file contents with a ripgrep regular expression. Returns matching lines with line numbers, grouped by file. Returns up to 250 matches; a larger result reports where the complete match list was saved.',
+    arguments: {
+      pattern: 'Regular expression to search for (ripgrep syntax)',
+      path: 'optional File or directory to search',
+      include: 'optional One glob filter for which files to search (e.g',
+    },
+  },
+  read: {
+    description: 'Read a UTF-8 text file and return line-numbered content.',
+    arguments: {
+      file_path: 'Path to read, resolved by the filesystem backend',
+      offset: 'optional number',
+      limit: 'optional number',
+    },
+  },
+  web_fetch: {
+    description: 'Fetch the content of a specific HTTP(S) URL and return it decoded to text.',
+    arguments: {
+      url: 'The HTTP(S) URL to fetch',
+    },
+  },
+  web_search: {
+    description: 'Search the web for current information. Returns an optional summary answer and a list of source URLs.',
+    arguments: {
+      queries: 'array of string',
+    },
+  },
+  write: {
+    description: 'Create or fully replace a UTF-8 text file.',
+    arguments: {
+      file_path: 'Path to write, resolved by the filesystem backend',
+      content: 'Full UTF-8 text content to write',
+      sandbox_permissions: 'optional workspace-write|danger-full-access',
+      justification: 'optional Required with sandbox_permissions: one sentence for the user explaining why t...',
+    },
+  },
+}
+
 /** The legacy DSH system prompt without the dropped sections; '' when nothing is left. */
 export function dshSystemSections(system: string): string {
   return system

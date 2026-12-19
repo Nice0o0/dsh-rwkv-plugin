@@ -2,6 +2,7 @@
 // `tool-mappings.ts`; name/argument repairs live in `tool-repairs.ts`;
 // stateful worklist schemas/helpers live in `todo-state.ts`).
 
+import { PINNED_DSH_TOOL_TEXT } from './dsh-prompt.ts'
 import { editLinesTrainedWireSpec, LINE_EDIT_DSH_WIRE_ARGUMENTS } from './edit-modes/index.ts'
 import { TODO_PLAN_TOOL } from './todo-state.ts'
 import { BUILTIN_MAPPINGS, workspacePath, type DshToolSchema, type WireTool } from './tool-mappings.ts'
@@ -57,6 +58,8 @@ export interface CatalogOptions {
   readonly exclude?: readonly string[]
   /** Experiment-only: replace a tool's description and/or argument placeholders, keyed by wire or DSH name. */
   readonly overrides?: Readonly<Record<string, ToolOverride>>
+  /** Use the pinned RWKV corpus text for built-in DSH-named tools instead of current DSH schemas. */
+  readonly pinnedDshText?: boolean
 }
 
 /** Replacement text for one catalog entry; unset fields keep the default. */
@@ -114,10 +117,13 @@ export function buildCatalog(offered: readonly DshToolSchema[], options: Catalog
     const mapping = BUILTIN_MAPPINGS[tool.name]
     if (mapping !== undefined && options.names === 'dsh') {
       if (exclude.has(tool.name)) continue
+      const pinned = options.pinnedDshText === true ? PINNED_DSH_TOOL_TEXT[tool.name] : undefined
       tools.push({
         name: tool.name,
-        description: tool.description,
-        arguments: tool.name === 'edit_lines' ? LINE_EDIT_DSH_WIRE_ARGUMENTS : flatPlaceholder(tool.parameters),
+        description: pinned?.description ?? tool.description,
+        arguments: tool.name === 'edit_lines'
+          ? LINE_EDIT_DSH_WIRE_ARGUMENTS
+          : pinned !== undefined ? JSON.stringify(pinned.arguments) : flatPlaceholder(tool.parameters),
         dshName: tool.name,
         schema: tool.parameters,
         native: true,

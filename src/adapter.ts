@@ -215,7 +215,7 @@ export class RwkvAdapter extends LlmAdapter {
       editMode: this.settings.editMode,
       worklist: this.settings.worklist,
     })
-    const catalog = buildCatalog(options.tools ?? [], { mode: this.settings.toolMode, names, exclude, overrides: this.settings.toolOverrides })
+    const catalog = buildCatalog(options.tools ?? [], { mode: this.settings.toolMode, names, exclude, overrides: this.settings.toolOverrides, ...names === 'dsh' ? { pinnedDshText: true } : {} })
     const history = historyFromMessages(options.messages, catalog, {
       includeDeveloper: this.settings.includeDeveloper,
       names,

@@ -457,6 +457,20 @@ test('RWKV system head is pinned in the plugin, independent of DSH prompt change
   assert.ok(prompt.startsWith('You are an AI agent powered by DeepSeek Harness.\n\nYou are a coding agent powered by the rwkv7-g1l-13.3b model.'))
 })
 
+test('pinned DSH tool text ignores changed DSH schemas in live RWKV mode', () => {
+  const changed = [{
+    name: 'read',
+    description: 'CHANGED DSH DESIRED DESCRIPTION',
+    parameters: { type: 'object', properties: { file_path: { type: 'string' }, new_arg: { type: 'string' } }, required: ['file_path'] },
+  }]
+  const live = buildCatalog(changed, { mode: 'mapped', names: 'dsh', pinnedDshText: true })
+  assert.equal(live[0]!.description, 'Read a UTF-8 text file and return line-numbered content.')
+  assert.equal(live[0]!.arguments, '{"file_path":"Path to read, resolved by the filesystem backend","offset":"optional number","limit":"optional number"}')
+  // Historical/export callers can still render the recorded schema verbatim.
+  const recorded = buildCatalog(changed, { mode: 'mapped', names: 'dsh' })
+  assert.equal(recorded[0]!.description, 'CHANGED DSH DESIRED DESCRIPTION')
+})
+
 test('RWKV Agent catalog keeps DSH names and arguments; trained names and keys still resolve', () => {
   assert.deepEqual(dshTools.map(tool => tool.name), ['bash', 'edit', 'glob', 'grep', 'read', 'web_fetch', 'web_search', 'write'])
   const read = dshTools.find(tool => tool.name === 'read')!
