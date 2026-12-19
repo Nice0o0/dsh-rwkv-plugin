@@ -1,5 +1,10 @@
 # dsh-rwkv-plugin
 
+[![npm version](https://img.shields.io/npm/v/dsh-rwkv-plugin?logo=npm)](https://www.npmjs.com/package/dsh-rwkv-plugin)
+[![Plugin CI](https://github.com/No-22-Github/dsh-rwkv-plugin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/No-22-Github/dsh-rwkv-plugin/actions/workflows/ci.yml)
+[![Publish npm](https://github.com/No-22-Github/dsh-rwkv-plugin/actions/workflows/publish.yml/badge.svg)](https://github.com/No-22-Github/dsh-rwkv-plugin/actions/workflows/publish.yml)
+[![DSH compatibility](https://github.com/No-22-Github/dsh-rwkv-plugin/actions/workflows/dsh-watch.yml/badge.svg?branch=main)](https://github.com/No-22-Github/dsh-rwkv-plugin/actions/workflows/dsh-watch.yml)
+
 把 RWKV-7 G1 续写模型接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH），注册 `rwkv` 模型提供方（主 Agent 或 `rwkv_agent` 子 Agent）。会话、工具、沙箱与审批仍由 DSH 管理，插件只负责「对话消息 ↔ 整段文本」的翻译、格式解析与兜底策略，不持久化业务状态。
 
 ## 快速安装与开发命令
