@@ -1,6 +1,6 @@
 {
   "name": "dsh-rwkv-plugin",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "license": "MIT",
   "description": "RWKV-7 G1 continuation models as a DeepSeek Harness LLM provider, with the RWKV-Agent harness (agent-wire XML, parser repairs, duplicate/closeout policy) ported in.",
   "repository": {
