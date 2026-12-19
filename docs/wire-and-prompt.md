@@ -20,8 +20,9 @@ RWKV 看到的 `System:` 块由三部分组成（按 `rwkv-tokenizer-go` 计数�
 | 工具清单 | 8 个工具的名字、描述、压平参数 | 831 |
 | **合计** | | **1331** |
 
-- **固定系统头**：直接固定在 [src/core/dsh-prompt.ts](../src/core/dsh-prompt.ts) 的 `RWKV_SYSTEM_HEAD_TEMPLATE` 中（仅 `{{model}}` 按配置模型 id 替换）：DeepSeek Harness 身份句、persona（`You are a coding agent powered by …`）、`@` 路径说明、`bash` 的 exit code、`read`、`write`、`edit`（读后再改）、`glob`、`grep`、`web_search`、`web_fetch`。内置工具的描述与压平参数同样固定在 `PINNED_DSH_TOOL_TEXT`。运行时不读取 DSH 原生 system prompt，DSH 升级或措辞/工具 schema 变化不影响 RWKV 提示词；要改这份文本必须按三边一致原则重生训练数据并对齐评测 commit。
-- **`dshSystemSections` 仅用于历史兼容**：旧 trace 记录的是 DSH 原始 system prompt，导出历史数据时仍用它按段首匹配裁掉未挂载的 10 段（`apply_patch`、`job`、`goal`、`schedule`、`workflow`、subagent 两段、`present`、DSH checkout、Web GUI）；新运行直接使用固定系统头。
+- **固定系统头**：直接固定在 [src/core/dsh-prompt.ts](../src/core/dsh-prompt.ts) 的 `RWKV_SYSTEM_HEAD_TEMPLATE` 中（仅 `{{model}}` 按配置模型 id 替换）：DeepSeek Harness 身份句、persona（`You are a coding agent powered by …`）、`@` 路径说明、`bash` 的 exit code、`read`、`write`、`edit`（读后再改）、`glob`、`grep`、`web_search`、`web_fetch`。内置工具的描述与压平参数同样固定在 `PINNED_DSH_TOOL_TEXT`。使用 DSH 工具名的主对话不读取 DSH 原生 system prompt，DSH 升级或措辞/工具 schema 变化不影响 RWKV 提示词；要改这份文本必须按三边一致原则重生训练数据并对齐评测 commit。
+- **`dshSystemSections` 仅用于历史兼容**：旧 trace 记录的是 DSH 原始 system prompt，导出历史数据时仍用它按段首匹配裁掉未挂载的 10 段（`apply_patch`、`job`、`goal`、`schedule`、`workflow`、subagent 两段、`present`、DSH checkout、Web GUI）；新主对话使用固定系统头。
+- **辅助请求**带有 `purpose`，例如生成标题、自动审查和压缩历史。它们按顺序保留 `options.system` 和消息中的有效系统段，随后追加 RWKV 协议。两者都为空时使用通用协议头。
 - **动作协议**（`src/core/prompt.ts`）：要求每步只输出一个 `<工具调用开始>{"name":"TOOL_NAME","arguments":{...}}<工具调用结束>`，否则直接用普通文本回答；禁止混写解释与工具调用、禁止 Markdown 代码围栏与角色标签、禁止编造文件内容，并在 `<思考结束>` 后紧接动作。
 - **`promptJSON` 不转义 `< > &`**：Go 端曾将 `< > &` 转义为 `\u003c` 等导致代码/HTML 翻倍并触发复读，插件仅转义 `U+2028`/`U+2029`。
 

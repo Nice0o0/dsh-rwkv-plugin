@@ -21,7 +21,7 @@ import type { RelayOptions } from './core/relay.ts'
 import { buildCatalog, type ToolMode, type ToolNames, type ToolOverride } from './core/tools.ts'
 import type { WorklistOptions } from './core/worklist.ts'
 import { setFoldedUnreadPaths } from './folded-read-guard.ts'
-import { historyFromMessages } from './history.ts'
+import { historyFromMessages, systemText } from './history.ts'
 import { liveWire } from './live-wire.ts'
 import type { EditMissGuard } from './edit-modes/edit-miss-guard.ts'
 import { repairToolPaths, runtimeCwd } from './paths.ts'
@@ -221,7 +221,10 @@ export class RwkvAdapter extends LlmAdapter {
       names,
       dropTimeContext: this.settings.currentDate === true,
     })
-    const systemHead = names === 'dsh' ? rwkvSystemHead(options.model) : undefined
+    // One-shot instructions precede any system messages supplied by the host.
+    const systemHead = options.purpose !== undefined
+      ? [options.system, systemText(options.messages)].filter(Boolean).join('\n\n')
+      : names === 'dsh' ? rwkvSystemHead(options.model) : undefined
 
     const queue: StreamChunk[] = []
     let wake: (() => void) | undefined
