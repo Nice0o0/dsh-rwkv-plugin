@@ -217,6 +217,15 @@ export class RwkvAdapter extends LlmAdapter {
     if (options.stop !== undefined && options.stop.length > 0) {
       throw new LlmError('rwkv: custom stop sequences are not supported; the harness owns the RWKV stops', 'UNSUPPORTED_OPTION')
     }
+    const sessionEnv = sessionId !== undefined
+      ? (globalThis as { __RAE_SESSION_ENV__?: Map<string, { timeZone?: string; virtualEpochMs?: number }> }).__RAE_SESSION_ENV__?.get(sessionId)
+      : undefined
+    const effectiveEpochMs = typeof sessionEnv?.virtualEpochMs === 'number' && sessionEnv.virtualEpochMs > 0
+      ? sessionEnv.virtualEpochMs
+      : Date.now()
+    const effectiveTimeZone = (typeof sessionEnv?.timeZone === 'string' && sessionEnv.timeZone !== '')
+      ? sessionEnv.timeZone
+      : this.settings.timeZone
     const harness: HarnessConfig = {
       ...this.settings.harness,
       ...config.thinking ? { thinking: config.thinking } : {},
@@ -226,7 +235,7 @@ export class RwkvAdapter extends LlmAdapter {
         decisionMaxTokens: Math.min(this.settings.harness.decisionMaxTokens, options.maxTokens),
         answerMaxTokens: Math.min(this.settings.harness.answerMaxTokens, options.maxTokens),
       },
-      ...this.settings.currentDate ? { dateLine: currentDateLine(Date.now(), this.settings.timeZone) } : {},
+      ...this.settings.currentDate ? { dateLine: currentDateLine(effectiveEpochMs, effectiveTimeZone) } : {},
       ...this.settings.relay === undefined ? {} : { relay: this.settings.relay },
       ...this.settings.worklist === undefined ? {} : { worklist: this.settings.worklist },
     }
