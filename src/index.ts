@@ -97,6 +97,13 @@ export interface Settings {
   recordTraces: boolean
   traceDir: string
   recordTokenLogprobs: boolean
+  catalogPath: string
+  routeEveryMessage: boolean
+  routeOnTopicShift: boolean
+  topicShiftThreshold: number
+  refreshEveryMessages: number
+  routerStateId: string
+  routerAdapterId: string
 }
 
 /**
@@ -234,6 +241,20 @@ export const Config = z.object({
   traceDir: z.string().default('').description('Custom trace directory (<session>.jsonl per session); empty = next to the DSH session logs.').volatile(),
   recordTokenLogprobs: z.boolean().default(DEFAULT_RECORD_TOKEN_LOGPROBS)
     .description('Ask the backend for per-token sampling logprobs (non-streaming request) and record them on each generation trace for behavior logp / IS. Off (default): no logprobs are requested and traces are unchanged. DSH_RWKV_RECORD_LOGPROBS=1 sets the default when unset here.').volatile(),
+  catalogPath: z.string().default('')
+    .description('Optional path to a capability-card catalog JSON for per-request dynamic state/adapter mounting on rwkv_lightning / RWKV-Infer4CUDA. Empty (default) disables dynamic routing.').volatile(),
+  routeEveryMessage: z.boolean().default(false)
+    .description('Dynamic mounting: route on every user message instead of keeping the current capability across turns.').volatile(),
+  routeOnTopicShift: z.boolean().default(true)
+    .description('Dynamic mounting: re-route when a new user message shifts topic relative to the mounted capability.').volatile(),
+  topicShiftThreshold: z.number().default(0.05)
+    .description('Dynamic mounting: Jaccard bigram similarity threshold below which topic-shift re-routing triggers.').volatile(),
+  refreshEveryMessages: z.natural().default(0)
+    .description('Dynamic mounting: force a re-route after this many kept messages (0 = disabled).').volatile(),
+  routerStateId: z.string().default('')
+    .description('Dynamic mounting: optional state_id mounted during the routing generation itself; empty = bare base model.').volatile(),
+  routerAdapterId: z.string().default('')
+    .description('Dynamic mounting: optional adapter_id mounted during the routing generation itself; empty = bare base model.').volatile(),
 })
 
 function traceLocationOf(config: Config): TraceLocation {
@@ -302,6 +323,19 @@ function settingsOf(config: Config, ctx: Context): AdapterSettings {
       worklistPinUneditedRead: config.worklistPinUneditedRead.get(),
     }),
     ...config.recordTraces.get() ? { traces: traceLocationOf(config) } : {},
+    ...config.catalogPath.get().trim() ? { catalogPath: config.catalogPath.get().trim() } : {},
+    route: {
+      everyMessage: config.routeEveryMessage.get(),
+      onTopicShift: config.routeOnTopicShift.get(),
+      topicShiftThreshold: config.topicShiftThreshold.get(),
+      refreshEvery: config.refreshEveryMessages.get(),
+    },
+    ...(config.routerStateId.get().trim() || config.routerAdapterId.get().trim() ? {
+      routerMount: {
+        ...config.routerStateId.get().trim() ? { stateId: config.routerStateId.get().trim() } : {},
+        ...config.routerAdapterId.get().trim() ? { adapterId: config.routerAdapterId.get().trim() } : {},
+      },
+    } : {}),
     onFoldEvent: emitFold,
     log: message => console.log(`[rwkv-llm] ${message}`),
   }
@@ -325,6 +359,7 @@ export function apply(ctx: Context, config: Config): void {
     'rwkvSessionCleanup',
     async (sessionId: string): Promise<void> => {
       misses.clear(sessionId)
+      adapter.clearSession(sessionId)
       setFoldedUnreadPaths(sessionId, [])
       await flushAndEvictSessionTrace(sessionId)
     },
@@ -354,6 +389,6 @@ export function apply(ctx: Context, config: Config): void {
   ) => () => void
   on.call(ctx, 'connection/request', async (request, response, next) => {
     if (handleTraceRoute(request, response, () => ({ location: traceLocationOf(config), recording: config.recordTraces.get() }))) return
-    if (!await handleServerRoute(request, response)) await next()
+    if (!await handleServerRoute(request, response, { capabilitySummary: modelId => adapter.capabilitySummary(modelId) })) await next()
   })
 }

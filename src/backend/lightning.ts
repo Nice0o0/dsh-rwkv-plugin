@@ -97,10 +97,16 @@ export class LightningClient implements Generator {
     const body = logprobs
       ? { ...base, stream: false, logprobs: true }
       : { ...base, stream: true, chunk_size: 1 }
+    const stateId = request.mount !== undefined ? request.mount.stateId : this.config.stateId
+    const adapterId = request.mount !== undefined ? request.mount.adapterId : this.config.adapterId
+    const adapterScale = adapterId ? request.mount?.adapterScale : undefined
+    const adapterVersion = adapterId ? request.mount?.adapterVersion : undefined
     const payload = JSON.stringify({
       ...body,
-      ...this.config.stateId ? { state_id: this.config.stateId } : {},
-      ...this.config.adapterId ? { adapter_id: this.config.adapterId } : {},
+      ...stateId ? { state_id: stateId } : {},
+      ...adapterId ? { adapter_id: adapterId } : {},
+      ...adapterScale !== undefined ? { adapter_scale: adapterScale } : {},
+      ...adapterVersion ? { adapter_version: adapterVersion } : {},
       ...this.config.password ? { password: this.config.password } : {},
     })
     const rawBytes = Buffer.from(payload, 'utf8')

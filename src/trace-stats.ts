@@ -28,6 +28,22 @@ export interface TraceRecord {
   readonly worklist?: { readonly promptTokens: number; readonly budgetTokens: number; readonly checkpointAt?: number; readonly nudged: boolean }
   /** Context fold triggered on this step (auto-fold in-place mask, stage archive, prior-turn, or relay). */
   readonly fold?: { readonly kind: string; readonly beforeTokens: number; readonly afterTokens: number; readonly foldedTools: number }
+  /** Mount records (`stage: 'mount'`): chosen capability card or directive for this request. */
+  readonly mount?: {
+    readonly cardId: string
+    readonly trigger: string
+    readonly reason: string
+    readonly via: string
+    readonly stateId?: string
+    readonly adapterId?: string
+    readonly adapterScale?: number
+    readonly repairs: readonly string[]
+    readonly generations: number
+    readonly promptTokens: number
+    readonly completionTokens: number
+  } | string
+  /** Diagnostic error message for non-fatal stage records (e.g. malformed capability catalog). */
+  readonly error?: string
 }
 
 const isGeneration = (record: TraceRecord) => record.stage === 'decision' || record.stage === 'answer'

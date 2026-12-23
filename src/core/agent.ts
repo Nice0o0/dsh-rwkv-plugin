@@ -104,6 +104,8 @@ export interface HarnessConfig {
   readonly maxConsecutiveFailures: number
   /** Re-asks after unparseable output within one request. */
   readonly protocolRetries: number
+  /** Retries after a blocked or unknown tool call within one request (default 3). */
+  readonly blockedRetries?: number
   readonly decisionMaxTokens: number
   readonly answerMaxTokens: number
   readonly sampling: Sampling
@@ -215,6 +217,8 @@ export interface StepInput {
   readonly cwd?: string
   readonly hooks?: StepHooks
   readonly systemHead?: string
+  /** Replaces the rendered system prompt verbatim (used by capability router and card `system` overrides). */
+  readonly rawSystem?: string
   readonly relay?: {
     readonly cards: readonly RelayCard[]
     readonly save?: (card: RelayCard) => void
@@ -252,7 +256,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
   const reminder = thinkSpec.allowsThinkInReminder ? POST_TOOL_REMINDER_THINK : POST_TOOL_REMINDER
   const postToolReminderMode: PostToolReminderMode = config.postToolReminderMode ?? DEFAULT_POST_TOOL_REMINDER_MODE
   const worklistGuidance = config.worklist?.passive === true ? false : config.worklist?.systemGuidance
-  const system = systemPrompt(
+  const system = input.rawSystem ?? systemPrompt(
     tools,
     config.thinking,
     config.taskContract,
@@ -623,7 +627,7 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         const gated = await checkEdit(gateToolCall(action, state, tools, config, true), true)
         if (gated.type === 'run') {
           traced('answer', prompt, output, result, action, 'run', gated.repairs, undefined, answerPromptTokens, answerLogprobs)
-          return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs, 'answer_stage_tool'] }, extracted)
+          return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs, 'answer_stage_tool'], rawOutput: output }, extracted)
         }
       }
       if (action.type === 'final' && !action.text.toLowerCase().includes('<tool_call')) {
@@ -689,13 +693,13 @@ export async function decideStep(input: StepInput): Promise<StepResult> {
         const gated = await checkEdit(gateToolCall(action, state, tools, config, duplicateRetryUsed), duplicateRetryUsed)
         if (gated.type === 'run') {
           note('run', gated.repairs)
-          return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs] }, stepReasoning)
+          return done({ type: 'tool', tool: gated.tool, args: gated.args, rawArgs: action.args, repairs: [...action.repairs, ...gated.repairs], rawOutput: output }, stepReasoning)
         }
         note(gated.type === 'rejected' ? `rejected ${gated.reason}` : gated.type)
         if (gated.type === 'closeout') return answerStage([...base, ...extra], [gated.reminder])
         if (gated.type === 'duplicate-retry') duplicateRetryUsed = true
         extra.push(...gated.receipt)
-        if (++blockedRetries > 3) return config.guards ? answerStage([...base, ...extra], []) : done(rawFinal(output), stepReasoning)
+        if (++blockedRetries > (config.blockedRetries ?? 3)) return config.guards ? answerStage([...base, ...extra], []) : done(rawFinal(output), stepReasoning)
         continue
       }
       case 'error':

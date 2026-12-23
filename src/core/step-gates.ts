@@ -38,6 +38,8 @@ export type Decision =
     /** The arguments as the model wrote them, before any repair. */
     readonly rawArgs: Args
     readonly repairs: readonly string[]
+    /** Raw model output that produced this call, when available (used by router recovery). */
+    readonly rawOutput?: string
   }
   | { readonly type: 'final'; readonly text: string; readonly via: FinalVia }
 

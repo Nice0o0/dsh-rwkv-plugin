@@ -2,7 +2,7 @@
 // per model with an inline editor (`ModelCard.tsx`), an add card, one card for
 // the run parameters, and the developer/traces section (`DeveloperPanel.tsx`).
 
-import { useState, useSyncExternalStore } from 'react'
+import { useCallback, useState, useSyncExternalStore } from 'react'
 import {
   AGENT_FAST_SAMPLING,
   DEFAULT_ANSWER_MAX_TOKENS,
@@ -23,6 +23,7 @@ import {
 import { DEVELOPER_DEFAULTS, DeveloperCard, type DeveloperSettings } from './DeveloperPanel.tsx'
 import { Check, EditorActions, Field, NumberInput, same, TextInput } from './fields.tsx'
 import { BLANK_MODEL, cleanModel, ModelCard, ModelEditor, type ModelDraft } from './ModelCard.tsx'
+import { MOUNTING_DEFAULTS, MountingCard, type MountingSettings } from './MountingPanel.tsx'
 import { Segment } from './Segment.tsx'
 import { formatRunThinkingSummary, HISTORY_THINK_OPTIONS, THINKING_MODE_OPTIONS } from './thinking-labels.ts'
 
@@ -58,7 +59,7 @@ interface RunSettings {
   currentDate: boolean
 }
 
-type RwkvConfig = RunSettings & DeveloperSettings & { models: ModelDraft[] }
+type RwkvConfig = RunSettings & MountingSettings & DeveloperSettings & { models: ModelDraft[] }
 
 const RUN_DEFAULTS: RunSettings = {
   thinking: DEFAULT_THINKING,
@@ -77,9 +78,10 @@ const RUN_DEFAULTS: RunSettings = {
 }
 
 const RUN_FIELDS = Object.keys(RUN_DEFAULTS) as (keyof RunSettings)[]
+const MOUNTING_FIELDS = Object.keys(MOUNTING_DEFAULTS) as (keyof MountingSettings)[]
 
 function normalize(value: unknown): RwkvConfig {
-  const config = { ...RUN_DEFAULTS, ...DEVELOPER_DEFAULTS, models: [], ...(typeof value === 'object' && value !== null ? value as Partial<RwkvConfig> : {}) }
+  const config = { ...RUN_DEFAULTS, ...MOUNTING_DEFAULTS, ...DEVELOPER_DEFAULTS, models: [], ...(typeof value === 'object' && value !== null ? value as Partial<RwkvConfig> : {}) }
   return { ...config, sampling: { ...AGENT_FAST_SAMPLING, ...config.sampling }, models: (config.models ?? []).map(model => ({ ...model })) }
 }
 
@@ -229,9 +231,10 @@ export function RwkvSettings(props: { form: ConfigFormLike; explain?: (field: st
     setWriteError(`保存失败${reason ? `：${reason}` : ''}`)
     return false
   }
-  const getSnapshot = () => form.getSnapshot()
-  const snapshot = useSyncExternalStore(listener => form.subscribe(listener), getSnapshot, getSnapshot)
-  const [editing, setEditing] = useState<number | 'new' | 'run' | undefined>()
+  const subscribe = useCallback((listener: () => void) => form.subscribe(listener), [form])
+  const getSnapshot = useCallback(() => form.getSnapshot(), [form])
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const [editing, setEditing] = useState<number | 'new' | 'run' | 'mount' | undefined>()
 
   if (snapshot.status === 'loading') return <div className="rwkv-section"><p className="rwkv-intro">加载中…</p></div>
   if (snapshot.status === 'unavailable') return <div className="rwkv-section"><p className="rwkv-intro">rwkv-llm 插件当前没有加载，暂时无法配置。</p></div>
@@ -247,6 +250,14 @@ export function RwkvSettings(props: { form: ConfigFormLike; explain?: (field: st
     for (const field of RUN_FIELDS) {
       if (same(run[field], config[field])) continue
       if (!await write(field, run[field])) return false
+    }
+    setEditing(undefined)
+    return true
+  }
+  const saveMounting = async (mounting: MountingSettings) => {
+    for (const field of MOUNTING_FIELDS) {
+      if (same(mounting[field], config[field])) continue
+      if (!await write(field, mounting[field])) return false
     }
     setEditing(undefined)
     return true
@@ -304,6 +315,16 @@ export function RwkvSettings(props: { form: ConfigFormLike; explain?: (field: st
         </div>
         {editing === 'run' ? <RunEditor initial={config} disabled={disabled} onCancel={() => setEditing(undefined)} onSave={saveRun} /> : null}
       </div>
+
+      <h3 className="rwkv-subtitle">动态能力挂载</h3>
+      <MountingCard
+        settings={config}
+        editing={editing === 'mount'}
+        disabled={disabled || (editing !== undefined && editing !== 'mount')}
+        onEdit={() => setEditing('mount')}
+        onCancel={() => setEditing(undefined)}
+        onSave={saveMounting}
+      />
 
       <h3 className="rwkv-subtitle">开发者与轨迹</h3>
       <DeveloperCard settings={config} disabled={disabled} write={write} />

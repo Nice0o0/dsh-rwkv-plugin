@@ -13,11 +13,13 @@ import {
   formatTokens,
   isCard,
   isGeneration,
+  isRoute,
   OUTCOME_LABEL,
   REPAIR_LABEL,
   touched,
   type ArgumentChange,
   type ContextFoldTrace,
+  type MountTraceInfo,
   type TraceRecord,
 } from './traces-api.ts'
 
@@ -52,16 +54,20 @@ function changeTitle(change: ArgumentChange): string {
 }
 
 /** The DSH request line: what DSH got, and only the fields the plugin changed. */
-function HandedLine(props: { record: TraceRecord }) {
-  const { record } = props
+function HandedLine(props: { record: TraceRecord; mount?: MountTraceInfo | undefined }) {
+  const { record, mount } = props
   const changes = record.changes ?? []
   const decision = (record.decision ?? '').replace(/^tool /, '')
+  const mountLabel = mount !== undefined
+    ? (mount.cardId || mount.adapterId || mount.stateId || '裸基模')
+    : typeof record.mount === 'string' && record.mount !== '' ? record.mount : undefined
   return (
     <span className="rl-step" title="交给 DSH">
       <svg className="rl-step-arrow" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
         <path d="M2.5 2V6.5C2.5 7.05228 2.94772 7.5 3.5 7.5H9.5M9.5 7.5L7.25 5.25M9.5 7.5L7.25 9.75" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
       <code>{decision}</code>
+      {mountLabel ? <span className="rl-chip rl-chip-muted" title={mount?.reason ?? `挂载 ${mountLabel}`}>挂载 {mountLabel}</span> : null}
       {changes.slice(0, MAX_CHANGES).map((change, index) => (
         <span key={index} className="rl-change" title={changeTitle(change)}>{changeText(change)}</span>
       ))}
@@ -207,8 +213,8 @@ function KeyValue(props: { label: string; children: React.ReactNode }) {
   )
 }
 
-function Inspector(props: { session: string; row: Row; step: TraceRecord | undefined; onClose: () => void }) {
-  const { row, step } = props
+function Inspector(props: { session: string; row: Row; step: TraceRecord | undefined; mount: MountTraceInfo | undefined; onClose: () => void }) {
+  const { row, step, mount } = props
   const { record } = row
   const [tab, setTab] = useState<'overview' | 'output' | 'prompt'>('overview')
   const [prompt, setPrompt] = useState<string | undefined>()
@@ -231,8 +237,8 @@ function Inspector(props: { session: string; row: Row; step: TraceRecord | undef
   return (
     <aside className="rl-inspector" aria-label="生成详情">
       <div className="rl-inspector-head">
-        <span className={`rl-tag rl-tone-${tone}`}>{OUTCOME_TAG[record.outcome ?? ''] ?? '生成'}</span>
-        <span className="rl-inspector-title">请求 {row.request} · 第 {row.generation} 次生成{record.stage === 'answer' ? ' · 收尾阶段' : record.stage === 'card' ? ' · 写交接卡' : ''}</span>
+        <span className={`rl-tag rl-tone-${tone}`}>{record.stage === 'route' ? '路由' : OUTCOME_TAG[record.outcome ?? ''] ?? '生成'}</span>
+        <span className="rl-inspector-title">请求 {row.request} · 第 {row.generation} 次生成{record.stage === 'route' ? ' · 能力路由' : record.stage === 'answer' ? ' · 收尾阶段' : record.stage === 'card' ? ' · 写交接卡' : ''}</span>
         <button type="button" className="rl-icon" aria-label="关闭" onClick={props.onClose}>×</button>
       </div>
       <div className="rl-tabs" role="tablist">
@@ -277,6 +283,15 @@ function Inspector(props: { session: string; row: Row; step: TraceRecord | undef
               {record.fold ? (
                 <KeyValue label="本步折叠">
                   {foldKindLabel(record.fold.kind)}：{foldDetailText(record.fold)}
+                </KeyValue>
+              ) : null}
+              {mount ? (
+                <KeyValue label="动态挂载">
+                  {mount.cardId || '裸基模'}
+                  {mount.stateId ? ` · state:${mount.stateId}` : ''}
+                  {mount.adapterId ? ` · adapter:${mount.adapterId}${mount.adapterScale === undefined ? '' : `@${mount.adapterScale}`}` : ''}
+                  {`（${mount.trigger}）`}
+                  {mount.reason ? ` — ${mount.reason}` : ''}
                 </KeyValue>
               ) : null}
               <KeyValue label="模型">{record.model ?? '—'}</KeyValue>
@@ -348,12 +363,17 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
   const [selected, setSelected] = useState<number | undefined>()
   const rows: Row[] = []
   const steps = new Map<number, TraceRecord>()
+  const mounts = new Map<number, MountTraceInfo>()
   let request = 1
   let generation = 0
   let lastCheckpointAt: number | undefined
   let lastPromptTokens: number | undefined
   props.records.forEach((record, index) => {
     if (!props.showSide && record.purpose !== undefined) return
+    if (record.stage === 'mount' && typeof record.mount === 'object' && record.mount !== null) {
+      mounts.set(request, record.mount)
+      return
+    }
     if (record.stage === 'step') {
       steps.set(request, record)
       rows.push({ index, record, request, generation, first: false })
@@ -361,9 +381,8 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
       generation = 0
       return
     }
-    // A handoff card is its own generation: it runs before the decision of the
-    // same request and is the reason that decision sees less history.
-    if (!isGeneration(record) && !isCard(record)) return
+    // A route or handoff card is its own generation before the main decision.
+    if (!isGeneration(record) && !isCard(record) && !isRoute(record)) return
     generation++
     let worklistFold: { fromTokens?: number; toTokens: number } | undefined
     if (record.purpose === undefined && generation === 1 && record.worklist !== undefined) {
@@ -395,7 +414,7 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
               return [(
                 <tr key={row.index} className="rl-step-row">
                   <td className="rl-event"><span className="rl-rail" /></td>
-                  <td className="rl-content" colSpan={2}><HandedLine record={row.record} /></td>
+                  <td className="rl-content" colSpan={2}><HandedLine record={row.record} mount={mounts.get(row.request)} /></td>
                 </tr>
               )]
             }
@@ -436,11 +455,12 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
                   <span className={`rl-rail rl-rail-${tone}`} />
                   {row.first || props.onlyTouched ? <span className="rl-turn-label">请求 {row.request}</span> : null}
                   <span className={`rl-tag rl-tone-${tone}`} title={row.record.outcome === undefined ? '旧记录' : OUTCOME_LABEL[row.record.outcome] ?? row.record.outcome}>
-                    {row.record.outcome === undefined ? '生成' : OUTCOME_TAG[row.record.outcome] ?? row.record.outcome}
+                    {row.record.stage === 'route' ? '路由' : row.record.outcome === undefined ? '生成' : OUTCOME_TAG[row.record.outcome] ?? row.record.outcome}
                   </span>
                 </td>
                 <td className="rl-content">
                   <span className="rl-content-inner">
+                    {row.record.stage === 'route' ? <span className="rl-chip rl-chip-muted">能力路由</span> : null}
                     {row.record.stage === 'answer' ? <span className="rl-chip rl-chip-muted">收尾阶段</span> : null}
                     <CutNote record={row.record} worklistFold={row.record.fold === undefined ? row.worklistFold : undefined} />
                     {row.record.finish === 'length' ? <span className="rl-chip rl-chip-warn">写满上限</span> : null}
@@ -456,7 +476,7 @@ export function TraceFrames(props: { session: string; records: readonly TraceRec
         </tbody>
       </table>
       </div>
-      {current ? <Inspector session={props.session} row={current} step={steps.get(current.request)} onClose={() => setSelected(undefined)} /> : null}
+      {current ? <Inspector session={props.session} row={current} step={steps.get(current.request)} mount={mounts.get(current.request)} onClose={() => setSelected(undefined)} /> : null}
     </div>
   )
 }

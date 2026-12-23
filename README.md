@@ -29,7 +29,7 @@ npm run smoke       # 冒烟检查
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| **后端与权重** | `rwkv_lightning` / `iRWKV` | 支持可选请求级 `adapterId` 与上传初始 `stateId`（服务重启需重传）。 |
+| **后端与权重** | `rwkv_lightning` / `iRWKV` | 支持静态或按请求动态挂载 `adapterId` / `stateId`（[动态能力挂载](docs/dynamic-mounting.md)，默认关闭、零开销；服务重启需重传）。 |
 | **采样预设** | `agent-fast` | `temperature=0.35`、`topP=0.85`、`topK=65536`、`presencePenalty=0.5`、`frequencyPenalty=0.2`、`penaltyDecay=0.996`；DSH 仅覆盖温度。 |
 | **编辑模式** | `tolerant` | 可选 `tolerant`（容错 `edit`）、`line-edit`（语义锚点批量 `edit_lines`）、`literal`；带增量语法闸门与防盲改保护。 |
 | **上下文管理** | `auto-fold`（v2） | 历史轮立即压缩至 `≤3.5k`，当前轮 `22.5k→15k` 原地遮蔽（`<250` tok 免遮、保底留近 `3` 对、`23.5k` 阶段归档）；可选 `worklist` / `relay` / `full`。 |
@@ -50,6 +50,7 @@ npm run smoke       # 冒烟检查
 - 提示词格式与解析兜底：[docs/wire-and-prompt.md](docs/wire-and-prompt.md)
 - 三种编辑模式与语法闸门：[docs/edit-modes.md](docs/edit-modes.md)
 - 上下文管理与防盲改：[docs/context-modes.md](docs/context-modes.md)
+- 动态能力挂载与路由：[docs/dynamic-mounting.md](docs/dynamic-mounting.md)
 - 完整提示词样例：[docs/examples/README.md](docs/examples/README.md)
 
 ## 致谢与许可

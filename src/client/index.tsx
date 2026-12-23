@@ -42,11 +42,10 @@ interface ClientServices {
 
 export function apply(ctx: Context): void {
   const services = ctx as unknown as ClientServices
-  const form = services.configForms.get(NAMESPACE)
   // configForms.set reports only true/false. After a refused write, repeat it
   // through the settings remote to read the Host's reason; a refused write
   // changed nothing, so the repeat is refused the same way.
-  const explain = async (field: string, value: unknown): Promise<string> => {
+  const explainFor = (form: ConfigFormLike) => async (field: string, value: unknown): Promise<string> => {
     const mutate = services.remote?.settings?.mutate
     if (mutate === undefined) return ''
     try {
@@ -57,13 +56,17 @@ export function apply(ctx: Context): void {
     }
   }
   ctx.effect(() => mountStyles(), 'rwkv-llm: settings styles')
-  ctx.effect(() => services.configForms.whileServed([NAMESPACE], () => services.slots.inject('settings.section', () => services.slots.register({
-    name: 'settings.section',
-    id: 'rwkv',
-    order: 15,
-    label: () => 'RWKV Agent',
-    inject: () => ({ form, explain }),
-  }, RwkvSettings))), 'rwkv-llm: settings section')
+  ctx.effect(() => services.configForms.whileServed([NAMESPACE], () => {
+    const form = services.configForms.get(NAMESPACE)
+    const explain = explainFor(form)
+    return services.slots.inject('settings.section', () => services.slots.register({
+      name: 'settings.section',
+      id: 'rwkv',
+      order: 15,
+      label: () => 'RWKV Agent',
+      inject: () => ({ form, explain }),
+    }, RwkvSettings))
+  }), 'rwkv-llm: settings section')
   // The RWKV tab beside Chat / Trajectory: the Host keeps traces in memory
   // whether or not they are written to disk, so it is always there.
   ctx.effect(() => services.configForms.whileServed([NAMESPACE], () => services.slots.inject('conversation.view', () => services.slots.register({

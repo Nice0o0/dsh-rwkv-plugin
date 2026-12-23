@@ -26,6 +26,12 @@ function extractThinkText(output: string): string {
 export const MODEL_ROUTE = '/api/rwkv/models'
 export const STATE_ROUTE = '/api/rwkv/states'
 export const ADAPTER_ROUTE = '/api/rwkv/adapters'
+export const CATALOG_ROUTE = '/api/rwkv/catalog'
+
+export interface ServerRouteOptions {
+  /** Resolves the configured capability catalog against the server inventory (`GET /api/rwkv/catalog`). */
+  readonly capabilitySummary?: (modelId?: string) => Promise<unknown>
+}
 
 /** The draft model's connection, sent by the page so unsaved edits can be listed against. */
 interface Connection {
@@ -95,8 +101,25 @@ function failure(response: ServerResponse, error: unknown): void {
  *   PUT    /api/rwkv/adapters/<id>?name= body = file bytes → { id, version }
  *   DELETE /api/rwkv/adapters/<id>
  */
-export async function handleServerRoute(request: IncomingMessage, response: ServerResponse): Promise<boolean> {
+export async function handleServerRoute(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options?: ServerRouteOptions,
+): Promise<boolean> {
   const url = new URL(request.url ?? '/', 'http://host')
+  if (url.pathname === CATALOG_ROUTE && options?.capabilitySummary !== undefined) {
+    if (request.method !== 'GET') {
+      send(response, 405, { error: 'method not allowed' })
+      return true
+    }
+    try {
+      const modelId = url.searchParams.get('model') || undefined
+      send(response, 200, await options.capabilitySummary(modelId))
+    } catch (error) {
+      failure(response, error)
+    }
+    return true
+  }
   const isModels = url.pathname === MODEL_ROUTE
   const isStates = url.pathname === STATE_ROUTE || url.pathname.startsWith(`${STATE_ROUTE}/`)
   const isAdapters = url.pathname === ADAPTER_ROUTE || url.pathname.startsWith(`${ADAPTER_ROUTE}/`)

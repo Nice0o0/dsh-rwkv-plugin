@@ -10,6 +10,20 @@ export interface ContextFoldTrace {
   readonly foldedTools: number
 }
 
+export interface MountTraceInfo {
+  readonly cardId: string
+  readonly trigger: string
+  readonly reason: string
+  readonly via: string
+  readonly stateId?: string
+  readonly adapterId?: string
+  readonly adapterScale?: number
+  readonly repairs: readonly string[]
+  readonly generations: number
+  readonly promptTokens: number
+  readonly completionTokens: number
+}
+
 export interface TraceRecord {
   readonly at?: string
   readonly model?: string
@@ -38,6 +52,9 @@ export interface TraceRecord {
   readonly worklist?: WorklistStepTrace
   /** Context fold event triggered right before this generation. */
   readonly fold?: ContextFoldTrace
+  /** Dynamic mounting summary on `stage: 'mount'` or mounted capability label on `stage: 'step'`. */
+  readonly mount?: MountTraceInfo | string
+  readonly error?: string
 }
 
 export function formatTokens(tokens: number): string {
@@ -205,9 +222,12 @@ export const REPAIR_LABEL: Record<string, string> = {
   path_repaired: '路径修复',
   bash_description_filled: 'bash 补 description',
   answer_stage_tool: '收尾阶段的调用',
+  id_lifted_to_top: 'id 写在顶层',
 }
 
 export const isGeneration = (record: TraceRecord) => record.stage === 'decision' || record.stage === 'answer'
+/** A capability routing generation that chose the per-request mount before the step ran. */
+export const isRoute = (record: TraceRecord) => record.stage === 'route'
 /** A relay handoff card: a generation like any other, but its own row in the ledger. */
 export const isCard = (record: TraceRecord) => record.stage === 'card'
 

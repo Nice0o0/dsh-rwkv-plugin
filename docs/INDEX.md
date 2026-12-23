@@ -17,6 +17,7 @@
 | [docs/wire-and-prompt.md](wire-and-prompt.md) | ~11.2 KB | 字节级提示词拼装、`Assistant:` 无空格铁律、停止符、`agent-fast` 采样、`recover-preamble` 与容错解析、双开关与 `rwkv-trace.jsonl` 排查 |
 | [docs/edit-modes.md](edit-modes.md) | ~5.0 KB | 3 种编辑模式（`tolerant` / `line-edit` / `literal`）、Anchored Batch `edit_lines` 三级自愈、`src/core/edit-modes/` 与 `src/edit-modes/` 解耦与增量语法闸门 |
 | [docs/context-modes.md](context-modes.md) | ~5.1 KB | `auto-fold v2`（默认）、`worklist`、`relay`、`full` 上下文管理、`3000` tok 结果截断与 `folded-read-guard` 防盲改机制 |
+| [docs/dynamic-mounting.md](dynamic-mounting.md) | ~2.8 KB | 按请求动态挂载 `state_id` / `adapter_id`、能力卡片目录（`catalogPath`）、消息开头 `@` 指令与路由策略 |
 | [docs/thinking-and-harness-guide.md](thinking-and-harness-guide.md) | ~12.5 KB | 基于 RWKV-7 G1N 的思考链管理、自适应思考机制、代码编辑方案与采样参数实践笔记（对外可读） |
 | [docs/thinking-and-harness-guide.en.md](thinking-and-harness-guide.en.md) | ~12.0 KB | English edition of `thinking-and-harness-guide.md` (RWKV-7 G1N thinking management, tolerant editing & sampling notes) |
 
@@ -33,4 +34,5 @@
 - **想改提示词或排查输出解析 / 重复拦截**：先看 [how-it-works.md](how-it-works.md)，再读 [wire-and-prompt.md](wire-and-prompt.md)（注意改提示词需同步重采训练数据）。
 - **想改 `edit` / `edit_lines` 行为或锚点自愈逻辑**：看 [edit-modes.md](edit-modes.md)。
 - **想调上下文窗口、折叠阈值或防盲改**：看 [context-modes.md](context-modes.md)。
+- **想配置能力卡片目录或按请求动态挂载 state / adapter**：看 [dynamic-mounting.md](dynamic-mounting.md)。
 - **想看思考链裁剪、多轮思考保留、编辑策略与采样参数的实验心得**：看 [thinking-and-harness-guide.md](thinking-and-harness-guide.md)。

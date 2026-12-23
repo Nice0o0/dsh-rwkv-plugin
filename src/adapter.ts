@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readFileSync, statSync } from 'node:fs'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import {
   LlmAdapter,
@@ -9,12 +10,18 @@ import {
   type StreamChunk,
   type ToolCallId,
 } from '@deepseek-ai/dsh-llm'
-import { BackendError, type Generator } from './backend/generator.ts'
+import { BackendError, type Generator, type Mount } from './backend/generator.ts'
 import { IRWKVClient } from './backend/irwkv.ts'
 import { LightningClient } from './backend/lightning.ts'
-import { decideStep, type GenerationTrace, type HarnessConfig } from './core/agent.ts'
+import { decideStep, type GenerationTrace, type HarnessConfig, type StepHooks } from './core/agent.ts'
+import { CardError, parseCardFile, resolveCatalog, unavailableCards, type CapabilityCard, type ServerInventory } from './core/cards.ts'
 import type { EditMode } from './core/defaults.ts'
+import { directiveMount, parseDirectives } from './core/directives.ts'
+import { userWords, type RoutePolicy, type SessionMountState } from './core/dispatch.ts'
 import { rwkvSystemHead } from './core/dsh-prompt.ts'
+import { InventoryCache } from './core/inventory.ts'
+import { mountedStep, withMount, type MountTrace } from './core/mounted-step.ts'
+import type { HistoryItem } from './core/policy.ts'
 import { currentDateLine, type ThinkingMode } from './core/prompt.ts'
 import { THINKING_SPEC } from './core/thinking.ts'
 import type { RelayOptions } from './core/relay.ts'
@@ -64,6 +71,21 @@ export interface ModelConfig {
   readonly historyEmptyThink?: boolean
 }
 
+export interface RouteSettings {
+  readonly everyMessage?: boolean
+  readonly onTopicShift?: boolean
+  readonly topicShiftThreshold?: number
+  readonly refreshEvery?: number
+}
+
+export interface CapabilitySummary {
+  readonly path: string
+  readonly cards: readonly { readonly id: string; readonly name: string; readonly ready: boolean; readonly reason?: string }[]
+  readonly stateIds?: readonly string[]
+  readonly adapterIds?: readonly string[]
+  readonly error?: string
+}
+
 export interface AdapterSettings {
   readonly missGuard?: EditMissGuard
   readonly models: readonly ModelConfig[]
@@ -81,8 +103,38 @@ export interface AdapterSettings {
   readonly traces?: TraceLocation
   readonly relay?: RelayOptions
   readonly worklist?: WorklistOptions
+  /** Optional path to a capability-card catalog JSON for per-request dynamic mounting. */
+  readonly catalogPath?: string
+  readonly route?: RouteSettings
+  /** Optional mount used during the routing step itself; empty = bare base model. */
+  readonly routerMount?: Mount
   readonly onFoldEvent?: (sessionId: string, fold: { readonly kind: string; readonly beforeTokens: number; readonly afterTokens: number; readonly foldedTools: number }) => void
   readonly log?: (message: string) => void
+}
+
+const MAX_CACHE_ENTRIES = 256
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, limit = MAX_CACHE_ENTRIES): void {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+const DSH_CONTEXT_PREFIX = /^(?:Current time:|Runtime context:|\[Notice\]|Notice:)/i
+
+function lastUserHistoryIndex(history: readonly HistoryItem[]): number {
+  for (let index = history.length - 1; index >= 0; index--) {
+    const item = history[index]!
+    if (item.kind !== 'user') continue
+    const trimmed = item.text.trim()
+    if (trimmed === '' || DSH_CONTEXT_PREFIX.test(trimmed)) continue
+    return index
+  }
+  return -1
 }
 
 /**
@@ -115,6 +167,9 @@ function requestFailure(error: unknown, signal?: AbortSignal): StreamChunk {
 export class RwkvAdapter extends LlmAdapter {
   private readonly current: () => AdapterSettings
   private readonly clients = new Map<string, Generator>()
+  private readonly inventories = new Map<string, InventoryCache>()
+  private readonly sessions = new Map<string, SessionMountState>()
+  private catalogCache?: { readonly path: string; readonly mtimeMs: number; readonly cards: readonly CapabilityCard[] }
   private readonly relayCards = new RelayCardStore()
 
   constructor(settings: () => AdapterSettings) {
@@ -124,6 +179,93 @@ export class RwkvAdapter extends LlmAdapter {
 
   private get settings(): AdapterSettings {
     return this.current()
+  }
+
+  /** Cached server inventory keyed by deployment base URL and credentials. */
+  inventoryFor(deployment: { readonly baseURL: string; readonly apiKey?: string; readonly headers?: Record<string, string> }): InventoryCache {
+    const key = JSON.stringify([deployment.baseURL, deployment.apiKey ?? '', deployment.headers ?? null])
+    let cache = this.inventories.get(key)
+    if (cache === undefined) {
+      cache = new InventoryCache({
+        baseURL: deployment.baseURL,
+        ...deployment.apiKey ? { password: deployment.apiKey } : {},
+        ...deployment.headers === undefined ? {} : { headers: deployment.headers },
+      })
+      setBounded(this.inventories, key, cache, 64)
+    }
+    return cache
+  }
+
+  /** Re-reads the capability catalog when path or mtime changes; malformed files report an error instead of throwing. */
+  private catalog(): { readonly cards: readonly CapabilityCard[]; readonly error?: string } {
+    const path = (this.settings.catalogPath ?? '').trim()
+    if (path === '') return { cards: [] }
+    try {
+      const mtimeMs = statSync(path).mtimeMs
+      if (this.catalogCache?.path === path && this.catalogCache.mtimeMs === mtimeMs) {
+        return this.catalogCache
+      }
+      const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
+      const cards = parseCardFile(parsed)
+      this.catalogCache = { path, mtimeMs, cards }
+      return this.catalogCache
+    } catch (error) {
+      const message = error instanceof CardError ? error.message : error instanceof Error ? error.message : String(error)
+      this.settings.log?.(`catalog ${path}: ${message}`)
+      return { cards: [], error: message }
+    }
+  }
+
+  /** Live capability catalog status against the selected (or first) lightning model's server inventory. */
+  async capabilitySummary(modelId?: string): Promise<CapabilitySummary> {
+    const path = (this.settings.catalogPath ?? '').trim()
+    const { cards, error } = this.catalog()
+    const lightningModels = this.settings.models.filter(item => item.backend === 'lightning')
+    const model = modelId
+      ? lightningModels.find(item => item.id === modelId) ?? lightningModels[0]
+      : lightningModels[0]
+    let inventory: ServerInventory = { stateIds: [], adapterIds: [] }
+    let inventoryError: string | undefined
+    if (model !== undefined) {
+      try {
+        inventory = await this.inventoryFor(model).load(true)
+      } catch (cause) {
+        inventoryError = cause instanceof Error ? cause.message : String(cause)
+      }
+    }
+    if (path === '' || error !== undefined) {
+      return {
+        path,
+        cards: [],
+        ...model === undefined ? {} : { stateIds: inventory.stateIds, adapterIds: inventory.adapterIds },
+        ...error !== undefined ? { error } : inventoryError === undefined ? {} : { error: `server inventory: ${inventoryError}` },
+      }
+    }
+    if (model === undefined) {
+      return {
+        path,
+        cards: cards.map(card => ({ id: card.id, name: card.name, ready: false, reason: 'no lightning model configured' })),
+      }
+    }
+    const resolved = resolveCatalog(cards, inventory)
+    const blocked = unavailableCards(resolved)
+    return {
+      path,
+      cards: resolved.map(entry => ({
+        id: entry.card.id,
+        name: entry.card.name,
+        ready: entry.status.kind === 'ready',
+        ...entry.status.kind === 'ready' ? {} : { reason: blocked.find(item => item.id === entry.card.id)?.reason ?? 'unavailable' },
+      })),
+      stateIds: inventory.stateIds,
+      adapterIds: inventory.adapterIds,
+      ...inventoryError === undefined ? {} : { error: `server inventory: ${inventoryError}` },
+    }
+  }
+
+  /** Drops a session's dynamic mount state so its next message routes cleanly. */
+  clearSession(sessionId: string): void {
+    this.sessions.delete(sessionId)
   }
 
   override providerInfo(provider: string) {
@@ -208,7 +350,9 @@ export class RwkvAdapter extends LlmAdapter {
     if (options.purpose !== undefined) {
       try {
         const { sampling, answerMaxTokens } = this.settings.harness
-        yield* streamAuxiliary(options, { generator: this.client(config), sampling, answerMaxTokens, trace: writeLine })
+        const hasDynamicCatalog = config.backend === 'lightning' && (this.settings.catalogPath ?? '').trim() !== ''
+        const generator = hasDynamicCatalog ? withMount(this.client(config), {}) : this.client(config)
+        yield* streamAuxiliary(options, { generator, sampling, answerMaxTokens, trace: writeLine })
       } catch (error) {
         yield requestFailure(error, options.signal)
       }
@@ -252,6 +396,18 @@ export class RwkvAdapter extends LlmAdapter {
       dropTimeContext: this.settings.currentDate === true,
     })
     const systemHead = names === 'dsh' ? rwkvSystemHead(options.model) : undefined
+    // Strictly isolate the default-off path: when catalogPath is empty (or the
+    // backend is not lightning), never touch leading `@` tokens or history.
+    const dynamicEnabled = config.backend === 'lightning' && (this.settings.catalogPath ?? '').trim() !== ''
+    const lastUserIndex = dynamicEnabled ? lastUserHistoryIndex(history) : -1
+    const rawUserText = lastUserIndex >= 0 ? (history[lastUserIndex] as { readonly text: string }).text : ''
+    const parsedDirectives = dynamicEnabled ? parseDirectives(userWords(rawUserText)) : { text: '', directives: [], warnings: [] }
+    const task = parsedDirectives.text
+    const messageDirective = directiveMount(parsedDirectives.directives)
+    if (dynamicEnabled && lastUserIndex >= 0 && (parsedDirectives.directives.length > 0 || parsedDirectives.warnings.length > 0)) {
+      const stripped = parseDirectives(rawUserText).text
+      history[lastUserIndex] = { kind: 'user', text: stripped === '' ? task : stripped }
+    }
 
     const queue: StreamChunk[] = []
     let wake: (() => void) | undefined
@@ -298,42 +454,102 @@ export class RwkvAdapter extends LlmAdapter {
     const cwd = runtimeCwd(history)
     const missGuard = this.settings.missGuard
     const writeTrace = (trace: GenerationTrace) => writeLine({ ...trace })
+    let mount: MountTrace | undefined
 
     let settled = false
     const work = (async () => {
       const relayLocation = location ?? new TraceLocation()
-      return decideStep({
-        history,
-        tools: catalog,
-        config: { ...harness, loopGuard: this.settings.loopGuard },
-        generator: this.client(config),
-        ...systemHead ? { systemHead } : {},
-        ...options.signal ? { signal: options.signal } : {},
-        ...sessionId ? { sessionId } : {},
-        ...cwd !== undefined ? { cwd } : {},
-        ...this.settings.relay === undefined || sessionId === undefined ? {} : {
-          relay: {
-            cards: this.relayCards.load(relayLocation, sessionId),
-            save: card => this.relayCards.append(relayLocation, sessionId, card),
-          },
+      const relay = this.settings.relay === undefined || sessionId === undefined ? undefined : {
+        cards: this.relayCards.load(relayLocation, sessionId),
+        save: (card: Parameters<RelayCardStore['append']>[2]) => this.relayCards.append(relayLocation, sessionId, card),
+      }
+      const stepHooks: StepHooks = {
+        ...sessionId && missGuard ? {
+          unchangedEditMiss: args => missGuard.unchanged(sessionId, args, cwd, options.signal),
+        } : {},
+        ...THINKING_SPEC[harness.thinking].emitsReasoning ? { reasoning: reasoningDelta } : {},
+        text: textDelta,
+        attempt: () => {
+          attempts++
         },
-        hooks: {
-          ...sessionId && missGuard ? {
-            unchangedEditMiss: args => missGuard.unchanged(sessionId, args, cwd, options.signal),
-          } : {},
-          ...THINKING_SPEC[harness.thinking].emitsReasoning ? { reasoning: reasoningDelta } : {},
-          text: textDelta,
-          attempt: () => {
-            attempts++
+        trace: writeTrace,
+        ...(sessionId !== undefined ? {
+          wireStart: info => liveWire.start(sessionId, { model: config.id, ...info }),
+          wireDelta: delta => liveWire.delta(sessionId, delta),
+          wireEnd: info => liveWire.finish(sessionId, info),
+        } : {}),
+      }
+
+      const { cards, error: catalogError } = dynamicEnabled ? this.catalog() : { cards: [], error: undefined }
+      if (catalogError !== undefined) {
+        writeLine({ stage: 'step', decision: 'catalog-error', error: catalogError })
+      }
+      if (!dynamicEnabled || (cards.length === 0 && messageDirective === undefined)) {
+        return decideStep({
+          history,
+          tools: catalog,
+          config: { ...harness, loopGuard: this.settings.loopGuard },
+          generator: this.client(config),
+          ...systemHead ? { systemHead } : {},
+          ...options.signal ? { signal: options.signal } : {},
+          ...sessionId ? { sessionId } : {},
+          ...cwd !== undefined ? { cwd } : {},
+          ...relay === undefined ? {} : { relay },
+          hooks: stepHooks,
+        })
+      }
+
+      const inventory: ServerInventory = cards.length === 0
+        ? { stateIds: [], adapterIds: [] }
+        : await this.inventoryFor(config).load().catch(cause => {
+          const message = cause instanceof Error ? cause.message : String(cause)
+          this.settings.log?.(`inventory unavailable, routing on the catalog as written: ${message}`)
+          return {
+            stateIds: cards.flatMap(card => card.mount.stateId === undefined ? [] : [card.mount.stateId]),
+            adapterIds: cards.flatMap(card => card.mount.adapterId === undefined ? [] : [card.mount.adapterId]),
+          } satisfies ServerInventory
+        })
+      const policy: RoutePolicy = {
+        ...this.settings.route?.everyMessage === undefined ? {} : { always: this.settings.route.everyMessage },
+        ...this.settings.route?.onTopicShift === undefined ? {} : { onTopicShift: this.settings.route.onTopicShift },
+        ...this.settings.route?.topicShiftThreshold === undefined ? {} : { topicShiftThreshold: this.settings.route.topicShiftThreshold },
+        ...this.settings.route?.refreshEvery === undefined ? {} : { refreshEvery: this.settings.route.refreshEvery },
+      }
+      const sessionState = sessionId === undefined ? {} : this.sessions.get(sessionId) ?? {}
+      try {
+        const result = await mountedStep({
+          history,
+          task,
+          tools: catalog,
+          config: { ...harness, loopGuard: this.settings.loopGuard },
+          generator: this.client(config),
+          cards,
+          inventory,
+          sessionState,
+          policy,
+          ...systemHead ? { systemHead } : {},
+          ...options.signal ? { signal: options.signal } : {},
+          ...sessionId ? { sessionId } : {},
+          ...cwd !== undefined ? { cwd } : {},
+          ...relay === undefined ? {} : { relay },
+          ...messageDirective === undefined ? {} : { directive: messageDirective },
+          ...this.settings.routerMount === undefined ? {} : { routerMount: this.settings.routerMount },
+          onMountDecided: decided => {
+            mount = decided
           },
-          trace: writeTrace,
-          ...(sessionId !== undefined ? {
-            wireStart: info => liveWire.start(sessionId, { model: config.id, ...info }),
-            wireDelta: delta => liveWire.delta(sessionId, delta),
-            wireEnd: info => liveWire.finish(sessionId, info),
-          } : {}),
-        },
-      })
+          onRouteTrace: trace => writeLine({ ...trace, stage: 'route' }),
+          hooks: stepHooks,
+        })
+        mount = result.mount
+        if (sessionId !== undefined) setBounded(this.sessions, sessionId, result.sessionState)
+        writeLine({ stage: 'mount', mount: result.mount })
+        return result
+      } catch (error) {
+        if (mount?.stateId !== undefined || mount?.adapterId !== undefined) {
+          this.inventoryFor(config).invalidate()
+        }
+        throw error
+      }
     })().finally(() => {
       settled = true
       wake?.()
@@ -427,6 +643,7 @@ export class RwkvAdapter extends LlmAdapter {
     writeLine({
       stage: 'step',
       decision: decision.type === 'tool' ? `tool ${decision.tool.dshName}` : `final ${decision.via}`,
+      ...mount === undefined ? {} : { mount: mount.cardId || (mount.adapterId ?? mount.stateId ?? 'none') },
       repairs: decision.type === 'tool' ? decision.repairs : [],
       ...handed ? { args: handed.args, changes: handed.changes } : {},
       generations: step.generations,

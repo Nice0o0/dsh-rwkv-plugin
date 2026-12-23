@@ -9,6 +9,20 @@ export type Sampling = SamplingDefaults
 /** agent-fast: default RWKV-7 G1 multi-step agent sampling preset. */
 export const AGENT_FAST: Sampling = AGENT_FAST_SAMPLING
 
+/**
+ * Per-request rwkv_lightning / RWKV-Infer4CUDA mount override. When present on
+ * `GenerateRequest`, replaces the model's static `stateId`/`adapterId` for that
+ * single request; an empty object `{}` forces a bare-base generation.
+ */
+export interface Mount {
+  readonly stateId?: string
+  readonly adapterId?: string
+  /** Absolute effective scale; server manifest default applies when omitted. */
+  readonly adapterScale?: number
+  /** Pinned adapter content version; newest registered applies when omitted. */
+  readonly adapterVersion?: string
+}
+
 export interface GenerateRequest {
   readonly prompt: string
   readonly maxTokens: number
@@ -24,6 +38,11 @@ export interface GenerateRequest {
    * them in `GenerateResult.tokenLogprobs`.
    */
   readonly logprobs?: boolean
+  /**
+   * Per-request state/adapter mount override for rwkv_lightning / RWKV-Infer4CUDA.
+   * Omitted keeps the model config's static mount; `{}` forces the bare base model.
+   */
+  readonly mount?: Mount
 }
 
 /** One generated token with its sampling logprob (behavior policy logp for IS/RL). */
